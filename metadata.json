@@ -1,0 +1,8 @@
+{
+  "name": "Barclay House 3D — Manchester",
+  "description": "Interactive 3D architectural viewer for Barclay House (35 Whitworth Street West, Manchester) set within Google Maps Photorealistic 3D surroundings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

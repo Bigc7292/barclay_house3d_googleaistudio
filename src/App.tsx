@@ -1,0 +1,1145 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Building2,
+  Car,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Compass,
+  DoorOpen,
+  Dumbbell,
+  Eye,
+  EyeOff,
+  Film,
+  Footprints,
+  Globe,
+  GraduationCap,
+  Info,
+  MapPin,
+  Moon,
+  Pause,
+  Play,
+  ShoppingBasket,
+  Sun,
+  Sunrise,
+  Sunset,
+  TrainFront,
+  X,
+} from 'lucide-react';
+import { ExploreFloatingPads } from './components/ExploreFloatingPads';
+import {
+  GoogleMap3DSurroundings,
+  type Map3DCameraStats,
+  type Map3DMotionVector,
+  type Map3DNavCommand,
+} from './components/GoogleMap3DSurroundings';
+import { ThreeBarclayViewer } from './components/ThreeBarclayViewer';
+import {
+  BARCLAY_ORIGIN,
+  EXTERIOR_PRESETS,
+  INTERIOR_PRESETS,
+  STUDENT_LANDMARKS,
+  TIME_OF_DAY_PRESETS,
+  buildWalkWaypointsFromRoute,
+  type ExteriorPresetKey,
+  type InteriorPresetKey,
+  type LandmarkCategory,
+  type ResolvedWalkingRoute,
+  type RouteTravelMode,
+  type TimeOfDayKey,
+} from './data/barclayGeo';
+
+type AppViewMode = 'map3d' | 'interior';
+
+function detectMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const q = new URLSearchParams(window.location.search);
+  if (q.get('lq') === '1') return true;
+  if (q.get('lq') === '0') return false;
+  return (
+    /Android|iPhone|iPad|iPod|Mobi|Samsung/i.test(navigator.userAgent) ||
+    Boolean(
+      (navigator as Navigator & { deviceMemory?: number }).deviceMemory &&
+        (navigator as Navigator & { deviceMemory?: number }).deviceMemory! <= 4
+    ) ||
+    (window.matchMedia('(pointer:coarse)').matches &&
+      Math.min(window.screen.width, window.screen.height) <= 900)
+  );
+}
+
+function CategoryIcon({ category }: { category: LandmarkCategory }) {
+  switch (category) {
+    case 'Transit':
+      return <TrainFront className="h-3.5 w-3.5 text-sky-400" />;
+    case 'Supermarket':
+      return <ShoppingBasket className="h-3.5 w-3.5 text-orange-400" />;
+    case 'Cinema':
+      return <Film className="h-3.5 w-3.5 text-pink-400" />;
+    case 'Gym':
+      return <Dumbbell className="h-3.5 w-3.5 text-emerald-400" />;
+    case 'University':
+      return <GraduationCap className="h-3.5 w-3.5 text-violet-400" />;
+  }
+}
+
+export default function App() {
+  const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
+  const isMobile = useMemo(() => detectMobileDevice(), []);
+
+  // Mandatory Demo Key Quota Defense banner state
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  useEffect(() => {
+    const onQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  const [viewMode, setViewMode] = useState<AppViewMode>('map3d');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayKey>('noon');
+  const [extPreset, setExtPreset] = useState<ExteriorPresetKey>('street');
+  const [intPreset, setIntPreset] = useState<InteriorPresetKey>('interior');
+  const [presetNonce, setPresetNonce] = useState(0);
+  const [walkMode, setWalkMode] = useState(false);
+
+  // Google Maps 3D state & Bird's-Eye Student Routes (Walk Mode / Drive Mode)
+  const [mapStyleMode, setMapStyleMode] = useState<'hybrid' | 'satellite'>('hybrid');
+  const [showBarclayPin, setShowBarclayPin] = useState(true);
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [selectedLandmarkId, setSelectedLandmarkId] = useState<string | null>(null);
+  const [routeTravelMode, setRouteTravelMode] = useState<RouteTravelMode>('WALKING');
+  const [resolvedRoute, setResolvedRoute] = useState<ResolvedWalkingRoute | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [birdsEyeFlyActive, setBirdsEyeFlyActive] = useState(false);
+  const [birdsEyeFlyPlaying, setBirdsEyeFlyPlaying] = useState(false);
+  const [birdsEyeFlyStep, setBirdsEyeFlyStep] = useState(0);
+
+  const [orbitActive, setOrbitActive] = useState(false);
+  const [navCommand, setNavCommand] = useState<Map3DNavCommand | null>(null);
+  const [camStats, setCamStats] = useState<Map3DCameraStats>({
+    heading: 10,
+    tilt: 62,
+    range: 122,
+  });
+
+  // UI Chrome state — mobile starts clean/retracted; all panels retractable at all times
+  const [lookOpen, setLookOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [moveOpen, setMoveOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
+  );
+  const motionVectorRef = useRef<Map3DMotionVector>({
+    panForward: 0,
+    panRight: 0,
+    dHeading: 0,
+    dTilt: 0,
+    zoomRate: 0,
+  });
+  const [motionActive, setMotionActive] = useState(false);
+
+  const [routeCardOpen, setRouteCardOpen] = useState(true);
+  const [dockOpen, setDockOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [infoOpen, setInfoOpen] = useState(false);
+
+  const selectedLandmark = useMemo(
+    () =>
+      selectedLandmarkId
+        ? STUDENT_LANDMARKS.find((l) => l.id === selectedLandmarkId) ?? null
+        : null,
+    [selectedLandmarkId]
+  );
+
+  const flyWaypoints = useMemo(
+    () =>
+      selectedLandmark ? buildWalkWaypointsFromRoute(selectedLandmark, resolvedRoute) : [],
+    [selectedLandmark, resolvedRoute]
+  );
+
+  const dispatchMapNav = useCallback(
+    (
+      cmd:
+        | { type: 'rotate'; delta: number }
+        | { type: 'tilt'; delta: number }
+        | { type: 'zoom'; factor: number }
+        | { type: 'pan'; forward: number; right: number }
+        | { type: 'birdseye' }
+        | { type: 'orbit'; active: boolean }
+        | { type: 'reset' }
+    ) => {
+      setNavCommand({ ...cmd, nonce: Date.now() + Math.random() });
+    },
+    []
+  );
+
+  const retractAllPanels = useCallback(() => {
+    setLookOpen(false);
+    setMoveOpen(false);
+    setGuideOpen(false);
+    setDockOpen(false);
+    setInfoOpen(false);
+    setRouteCardOpen(false);
+  }, []);
+
+  const selectExteriorPreset = useCallback((k: ExteriorPresetKey) => {
+    setBirdsEyeFlyActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setSelectedLandmarkId(null);
+    setExtPreset(k);
+    setOrbitActive(false);
+    setPresetNonce((n) => n + 1);
+  }, []);
+
+  const handleSelectLandmark = useCallback((id: string | null) => {
+    setBirdsEyeFlyActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setBirdsEyeFlyStep(0);
+    setSelectedLandmarkId(id);
+    setShowLandmarks(true);
+    if (id) {
+      // Auto-retract drawers & toolbars when viewing a student route so the 3D map stays uncluttered
+      setGuideOpen(false);
+      setLookOpen(false);
+      setMoveOpen(false);
+      setDockOpen(false);
+      setInfoOpen(false);
+      const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+      setRouteCardOpen(!isCompactViewport);
+    }
+  }, []);
+
+  const handleChooseRouteMode = useCallback((mode: RouteTravelMode) => {
+    setRouteTravelMode(mode);
+    setBirdsEyeFlyActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setBirdsEyeFlyStep(0);
+  }, []);
+
+  const handleToggleBirdsEyeFly = useCallback(() => {
+    if (!selectedLandmarkId) return;
+    if (!birdsEyeFlyActive) {
+      setOrbitActive(false);
+      setBirdsEyeFlyStep(0);
+      setBirdsEyeFlyActive(true);
+      setBirdsEyeFlyPlaying(true);
+      setGuideOpen(false);
+      setLookOpen(false);
+      setMoveOpen(false);
+      setDockOpen(false);
+      setInfoOpen(false);
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setRouteCardOpen(false);
+      }
+    } else if (birdsEyeFlyStep >= flyWaypoints.length - 1) {
+      setBirdsEyeFlyStep(0);
+      setBirdsEyeFlyPlaying(true);
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setRouteCardOpen(false);
+      }
+    } else {
+      setBirdsEyeFlyPlaying((p) => !p);
+    }
+  }, [selectedLandmarkId, birdsEyeFlyActive, birdsEyeFlyStep, flyWaypoints.length]);
+
+  const handleClearRoute = useCallback(() => {
+    setBirdsEyeFlyActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setBirdsEyeFlyStep(0);
+    setSelectedLandmarkId(null);
+  }, []);
+
+  const handleRouteResolved = useCallback(
+    (route: ResolvedWalkingRoute | null, loading: boolean) => {
+      setResolvedRoute(route);
+      setRouteLoading(loading);
+    },
+    []
+  );
+
+  const selectInteriorPreset = useCallback((k: InteriorPresetKey) => {
+    setIntPreset(k);
+    setWalkMode(k !== 'interior');
+    setPresetNonce((n) => n + 1);
+  }, []);
+
+  const handleToggleWalk = useCallback(() => {
+    if (!walkMode) {
+      if (intPreset === 'interior') {
+        selectInteriorPreset('i_living');
+      } else {
+        setWalkMode(true);
+      }
+    } else {
+      selectInteriorPreset('interior');
+    }
+  }, [walkMode, intPreset, selectInteriorPreset]);
+
+  const switchMode = useCallback((next: AppViewMode) => {
+    setOrbitActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setViewMode(next);
+    if (next === 'interior') {
+      setIntPreset('interior');
+      setWalkMode(false);
+      setPresetNonce((n) => n + 1);
+    }
+  }, []);
+
+  const currentWaypoint =
+    flyWaypoints[Math.max(0, Math.min(flyWaypoints.length - 1, birdsEyeFlyStep))] ?? null;
+
+  const isDrive = routeTravelMode === 'DRIVING';
+  const activeDuration =
+    resolvedRoute?.landmarkId === selectedLandmark?.id &&
+    resolvedRoute?.travelMode === routeTravelMode
+      ? resolvedRoute.durationMinutes
+      : isDrive
+        ? Math.max(1, Math.round((selectedLandmark?.walkMinutes ?? 3) / 3))
+        : (selectedLandmark?.walkMinutes ?? 0);
+  const activeDistance =
+    resolvedRoute?.landmarkId === selectedLandmark?.id &&
+    resolvedRoute?.travelMode === routeTravelMode
+      ? resolvedRoute.distanceMeters
+      : (selectedLandmark?.distanceMeters ?? 0);
+
+  return (
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      {/* Mandatory Demo Key Quota Defense Sticky Banner */}
+      {quotaExceeded && (
+        <div className="sticky top-0 z-50 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-center text-xs text-amber-900 shadow-sm md:text-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-amber-950 underline hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      {/* Top Architectural Header Bar — ultra-slim single row on mobile phones */}
+      <header className="z-30 flex items-center justify-between gap-1.5 border-b border-zinc-800/90 bg-zinc-950 px-2.5 py-1.5 sm:gap-2 sm:px-4 sm:py-2">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center border border-amber-500/40 bg-amber-500/10 text-amber-300 sm:h-7 sm:w-7">
+            <Building2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2">
+              <h1 className="truncate text-[11px] font-semibold tracking-wider text-white uppercase sm:text-sm">
+                <span className="sm:hidden">Barclay</span>
+                <span className="hidden sm:inline">Barclay House</span>
+              </h1>
+              <span className="hidden font-mono text-[11px] text-zinc-400 tabular-nums md:inline">
+                35 Whitworth St West · M1 5NG
+              </span>
+            </div>
+            <p className="hidden font-mono text-[10px] text-zinc-500 tabular-nums lg:block">
+              {BARCLAY_ORIGIN.lat.toFixed(5)}° N, {Math.abs(BARCLAY_ORIGIN.lng).toFixed(5)}° W ·
+              Rochdale Canal &amp; Manchester Context
+            </p>
+          </div>
+        </div>
+
+        {/* Primary View & Lighting Controls */}
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {/* Mobile: 1-tap Time-of-Day cycler keeps header single-row */}
+          <button
+            type="button"
+            onClick={() => {
+              const order: TimeOfDayKey[] = ['morning', 'noon', 'golden', 'night'];
+              const next = order[(order.indexOf(timeOfDay) + 1) % order.length];
+              setTimeOfDay(next);
+            }}
+            aria-label={`Lighting: ${TIME_OF_DAY_PRESETS[timeOfDay].label} (tap to switch)`}
+            title={`Lighting: ${TIME_OF_DAY_PRESETS[timeOfDay].label} (tap to cycle)`}
+            className={`flex h-7 items-center gap-1 border border-zinc-800 px-2 text-[11px] font-medium transition sm:hidden ${
+              timeOfDay === 'night'
+                ? 'bg-indigo-500 text-white'
+                : 'bg-zinc-900 text-amber-200'
+            }`}
+          >
+            {timeOfDay === 'morning' && <Sunrise className="h-3.5 w-3.5" />}
+            {timeOfDay === 'noon' && <Sun className="h-3.5 w-3.5" />}
+            {timeOfDay === 'golden' && <Sunset className="h-3.5 w-3.5" />}
+            {timeOfDay === 'night' && <Moon className="h-3.5 w-3.5" />}
+            <span>{TIME_OF_DAY_PRESETS[timeOfDay].shortLabel}</span>
+          </button>
+
+          {/* Desktop/Tablet: full 4-preset lighting bar */}
+          <div
+            role="group"
+            aria-label="Time of day lighting"
+            className="hidden border border-zinc-800 bg-zinc-900/90 p-0.5 sm:flex"
+          >
+            {(
+              [
+                { key: 'morning', Icon: Sunrise },
+                { key: 'noon', Icon: Sun },
+                { key: 'golden', Icon: Sunset },
+                { key: 'night', Icon: Moon },
+              ] as const
+            ).map(({ key, Icon }) => {
+              const preset = TIME_OF_DAY_PRESETS[key];
+              const active = timeOfDay === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTimeOfDay(key)}
+                  title={`${preset.label} lighting`}
+                  aria-pressed={active}
+                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition ${
+                    active
+                      ? key === 'night'
+                        ? 'bg-indigo-500 text-white'
+                        : 'bg-amber-500/25 text-amber-200'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">{preset.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex border border-zinc-800 bg-zinc-900/90 p-0.5">
+            <button
+              type="button"
+              onClick={() => switchMode('map3d')}
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                viewMode === 'map3d'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span className="sm:hidden">3D Map</span>
+              <span className="hidden sm:inline">Google Maps 3D</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('interior')}
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+                viewMode === 'interior'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <DoorOpen className="h-3.5 w-3.5" />
+              <span className="sm:hidden">Interior</span>
+              <span className="hidden sm:inline">Two Bed Interior</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setInfoOpen((v) => !v)}
+            aria-label="Sources and floor plan"
+            title="Sources, architecture notes & floor plan"
+            className={`flex h-7 w-7 items-center justify-center border transition sm:h-8 sm:w-8 ${
+              infoOpen
+                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+            }`}
+          >
+            <Info className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main 3D Viewport */}
+      <main className="relative min-h-0 flex-1 overflow-hidden">
+        {viewMode === 'map3d' ? (
+          <GoogleMap3DSurroundings
+            apiKey={apiKey}
+            activePreset={extPreset}
+            presetNonce={presetNonce}
+            navCommand={navCommand}
+            motionVectorRef={motionVectorRef}
+            motionActive={motionActive}
+            mapStyleMode={mapStyleMode}
+            timeOfDay={timeOfDay}
+            showBarclayPin={showBarclayPin}
+            showLandmarks={showLandmarks}
+            selectedLandmarkId={selectedLandmarkId}
+            routeTravelMode={routeTravelMode}
+            birdsEyeFlyActive={birdsEyeFlyActive}
+            birdsEyeFlyPlaying={birdsEyeFlyPlaying}
+            birdsEyeFlyStep={birdsEyeFlyStep}
+            onCameraStatsChange={setCamStats}
+            onOrbitStateChange={setOrbitActive}
+            onSelectLandmark={handleSelectLandmark}
+            onRouteResolved={handleRouteResolved}
+            onBirdsEyeFlyStepChange={setBirdsEyeFlyStep}
+            onBirdsEyeFlyPlayingChange={setBirdsEyeFlyPlaying}
+            onEnterInterior={() => switchMode('interior')}
+          />
+        ) : (
+          <ThreeBarclayViewer
+            activePreset={intPreset}
+            presetNonce={presetNonce}
+            walkMode={walkMode}
+            timeOfDay={timeOfDay}
+            isMobile={isMobile}
+            onWalkModeChange={setWalkMode}
+            onActivePresetChange={setIntPreset}
+          />
+        )}
+
+        {/* Split Draggable & Retractable Look + Move Pads (Google Maps 3D mode) */}
+        {viewMode === 'map3d' && (
+          <ExploreFloatingPads
+            camStats={camStats}
+            orbitActive={orbitActive}
+            lookOpen={lookOpen}
+            moveOpen={moveOpen}
+            motionVectorRef={motionVectorRef}
+            onLookOpenChange={setLookOpen}
+            onMoveOpenChange={setMoveOpen}
+            onToggleOrbit={() => {
+              const next = !orbitActive;
+              setOrbitActive(next);
+              dispatchMapNav({ type: 'orbit', active: next });
+            }}
+            onDispatchNav={dispatchMapNav}
+            onResetToBarclay={() => {
+              setOrbitActive(false);
+              handleClearRoute();
+              setExtPreset('street');
+              dispatchMapNav({ type: 'reset' });
+            }}
+            onMotionActiveChange={setMotionActive}
+          />
+        )}
+
+        {/* Student Routes Drawer — Bird's-Eye View with Walk Mode & Drive Mode (retractable) */}
+        {viewMode === 'map3d' && guideOpen && (
+          <aside className="pointer-events-auto absolute top-3 left-3 z-30 flex max-h-[calc(100%-96px)] w-[min(325px,calc(100vw-24px))] flex-col border border-zinc-800 bg-zinc-950/95 shadow-2xl sm:max-h-[calc(100%-175px)]">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
+              <div>
+                <div className="text-xs font-semibold text-white">Student Routes (Bird&apos;s-Eye)</div>
+                <div className="text-[10px] text-zinc-400">
+                  Tap a destination to view · panel auto-retracts
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGuideOpen(false)}
+                aria-label="Retract student routes"
+                title="Retract Student Routes"
+                className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1 text-[10px] text-zinc-300 hover:border-zinc-700 hover:text-white"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                <span>Hide</span>
+              </button>
+            </div>
+
+            {/* Walk Mode / Drive Mode Switcher */}
+            <div className="grid grid-cols-2 gap-1 border-b border-zinc-800 bg-zinc-900/70 p-2">
+              <button
+                type="button"
+                onClick={() => handleChooseRouteMode('WALKING')}
+                aria-pressed={!isDrive}
+                className={`flex items-center justify-center gap-1.5 border py-1.5 text-xs font-semibold transition ${
+                  !isDrive
+                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Footprints className="h-3.5 w-3.5" />
+                <span>Walk Mode</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChooseRouteMode('DRIVING')}
+                aria-pressed={isDrive}
+                className={`flex items-center justify-center gap-1.5 border py-1.5 text-xs font-semibold transition ${
+                  isDrive
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Car className="h-3.5 w-3.5" />
+                <span>Drive Mode</span>
+              </button>
+            </div>
+
+            <div className="overflow-y-auto divide-y divide-zinc-800/80">
+              {STUDENT_LANDMARKS.map((lm) => {
+                const isSelected = selectedLandmarkId === lm.id;
+                const matchedResolved =
+                  resolvedRoute?.landmarkId === lm.id &&
+                  resolvedRoute?.travelMode === routeTravelMode
+                    ? resolvedRoute
+                    : null;
+                const estDriveMins = Math.max(1, Math.round(lm.walkMinutes / 3));
+                const rowDist = matchedResolved ? matchedResolved.distanceMeters : lm.distanceMeters;
+                const rowTimeLabel = matchedResolved
+                  ? `${matchedResolved.durationMinutes} min ${isDrive ? 'drive' : 'walk'}`
+                  : isDrive
+                    ? `~${estDriveMins} min drive`
+                    : `${lm.walkMinutes} min walk`;
+                return (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    onClick={() => handleSelectLandmark(lm.id)}
+                    className={`block w-full p-2.5 text-left transition ${
+                      isSelected
+                        ? isDrive
+                          ? 'bg-amber-950/35'
+                          : 'bg-cyan-950/35'
+                        : 'hover:bg-zinc-900/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <span className="mt-0.5 shrink-0">
+                          <CategoryIcon category={lm.category} />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-white">{lm.name}</div>
+                          <div className="font-mono text-[10px] text-zinc-400">
+                            {lm.category} · {rowTimeLabel} ({rowDist}m)
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 border px-2 py-0.5 text-[10px] font-semibold ${
+                          isSelected
+                            ? isDrive
+                              ? 'border-amber-400 bg-amber-400 text-zinc-950'
+                              : 'border-cyan-400 bg-cyan-400 text-zinc-950'
+                            : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                        }`}
+                      >
+                        {isSelected ? 'Active' : 'View'}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 pl-5.5 text-[11px] leading-snug text-zinc-400">
+                      {lm.studentTip}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+        )}
+
+        {/* Active Bird's-Eye Route Card (retractable into a tiny 1-line bar at any time) */}
+        {viewMode === 'map3d' && selectedLandmark && (
+          <div
+            className={`pointer-events-auto absolute z-20 border bg-zinc-950/94 shadow-2xl transition-all ${
+              lookOpen
+                ? 'top-14 left-3 right-3 sm:top-3 sm:left-1/2 sm:right-auto sm:w-[min(470px,calc(100vw-350px))] sm:-translate-x-1/2'
+                : 'top-3 left-3 right-[136px] sm:left-1/2 sm:right-auto sm:w-[min(470px,calc(100vw-240px))] sm:-translate-x-1/2'
+            } ${isDrive ? 'border-amber-500/45' : 'border-cyan-500/45'} ${
+              routeCardOpen ? 'px-3 py-2' : 'px-2 py-1.5'
+            }`}
+          >
+            {!routeCardOpen ? (
+              <div className="flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRouteCardOpen(true)}
+                  className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                  title="Expand route options (Walk / Drive / Street steps)"
+                >
+                  {isDrive ? (
+                    <Car className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  ) : (
+                    <Footprints className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                  )}
+                  <span className="truncate text-[11px] font-semibold text-white">
+                    {selectedLandmark.shortName}
+                  </span>
+                  <span
+                    className={`shrink-0 font-mono text-[10px] ${
+                      isDrive ? 'text-amber-300' : 'text-cyan-300'
+                    }`}
+                  >
+                    {birdsEyeFlyActive && flyWaypoints.length > 0
+                      ? `${birdsEyeFlyStep + 1}/${flyWaypoints.length}`
+                      : `${activeDuration}m`}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleBirdsEyeFly}
+                  disabled={routeLoading || !flyWaypoints.length}
+                  title={birdsEyeFlyPlaying ? 'Pause flyover' : 'Start bird\'s-eye flyover'}
+                  aria-label={birdsEyeFlyPlaying ? 'Pause flyover' : 'Start flyover'}
+                  className="flex h-6 shrink-0 items-center gap-1 border border-zinc-700 bg-zinc-900 px-1.5 text-[10px] font-medium text-zinc-200 hover:border-zinc-500 hover:text-white disabled:opacity-40"
+                >
+                  {birdsEyeFlyPlaying ? (
+                    <Pause className="h-3 w-3" />
+                  ) : (
+                    <Play className="h-3 w-3" />
+                  )}
+                  <span>{birdsEyeFlyPlaying ? 'Pause' : 'Fly'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearRoute}
+                  aria-label="Clear route"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {isDrive ? (
+                      <Car className="h-4 w-4 shrink-0 text-amber-400" />
+                    ) : (
+                      <Footprints className="h-4 w-4 shrink-0 text-cyan-400" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-white">
+                        {selectedLandmark.name}
+                      </div>
+                      <div
+                        className={`font-mono text-[10px] tabular-nums ${
+                          isDrive ? 'text-amber-300' : 'text-cyan-300'
+                        }`}
+                      >
+                        {routeLoading
+                          ? `Calculating ${isDrive ? 'driving' : 'walking'} route…`
+                          : `Bird's-Eye · ${activeDuration} min ${
+                              isDrive ? 'drive' : 'walk'
+                            } (${activeDistance}m)`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex w-full flex-wrap items-center gap-1 sm:w-auto">
+                    {/* Inline Walk Mode / Drive Mode toggle */}
+                    <button
+                      type="button"
+                      onClick={() => handleChooseRouteMode('WALKING')}
+                      title="Walk Mode"
+                      className={`flex h-7 items-center gap-1 border px-2 text-[11px] font-medium transition ${
+                        !isDrive
+                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      <Footprints className="h-3 w-3" />
+                      <span>Walk</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChooseRouteMode('DRIVING')}
+                      title="Drive Mode"
+                      className={`flex h-7 items-center gap-1 border px-2 text-[11px] font-medium transition ${
+                        isDrive
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      <Car className="h-3 w-3" />
+                      <span>Drive</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleBirdsEyeFly}
+                      disabled={routeLoading || !flyWaypoints.length}
+                      className="flex h-7 items-center gap-1 border border-zinc-700 bg-zinc-900 px-2 text-[11px] font-medium text-zinc-200 hover:border-zinc-500 hover:text-white disabled:opacity-40"
+                    >
+                      {birdsEyeFlyPlaying ? (
+                        <>
+                          <Pause className="h-3 w-3" />
+                          <span>Pause</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3 w-3" />
+                          <span>Flyover</span>
+                        </>
+                      )}
+                    </button>
+
+                    {birdsEyeFlyActive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBirdsEyeFlyPlaying(false);
+                            setBirdsEyeFlyStep((s) => Math.max(0, s - 1));
+                          }}
+                          disabled={birdsEyeFlyStep <= 0}
+                          aria-label="Previous step"
+                          className="flex h-7 w-7 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBirdsEyeFlyPlaying(false);
+                            setBirdsEyeFlyStep((s) =>
+                              Math.min(Math.max(0, flyWaypoints.length - 1), s + 1)
+                            );
+                          }}
+                          disabled={birdsEyeFlyStep >= flyWaypoints.length - 1}
+                          aria-label="Next step"
+                          className="flex h-7 w-7 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 disabled:opacity-40"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setRouteCardOpen(false)}
+                      aria-label="Retract route card"
+                      title="Retract route card"
+                      className="flex h-7 w-7 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white"
+                    >
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleClearRoute}
+                      aria-label="Close route"
+                      className="flex h-7 items-center border border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-300 hover:text-white"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {birdsEyeFlyActive && currentWaypoint ? (
+                  <div className="mt-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px] text-zinc-300">
+                    <span className="font-mono text-zinc-400">
+                      [{birdsEyeFlyStep + 1}/{flyWaypoints.length}]
+                    </span>{' '}
+                    {currentWaypoint.note}
+                  </div>
+                ) : (
+                  resolvedRoute &&
+                  resolvedRoute.steps.length > 0 && (
+                    <div className="mt-1.5 border-t border-zinc-800/80 pt-1.5 text-[11px] text-zinc-300">
+                      Via: {resolvedRoute.steps[0].instructions}
+                      {resolvedRoute.steps.length > 1
+                        ? ` → ${resolvedRoute.steps[1].instructions}`
+                        : ''}
+                    </div>
+                  )
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Sources, Heritage Notes & Floor Plan Slide-Over */}
+        {infoOpen && (
+          <aside className="absolute top-3 left-3 bottom-24 z-40 w-[min(370px,calc(100vw-24px))] overflow-y-auto border border-zinc-800 bg-zinc-950/95 p-4 text-xs leading-relaxed text-zinc-300 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
+              <h2 className="text-sm font-semibold text-white">
+                {viewMode === 'interior'
+                  ? 'Two Bed Apartment — Barclay House'
+                  : 'Barclay House · Student Neighbourhood'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setInfoOpen(false)}
+                className="p-1 text-zinc-400 hover:text-white"
+                aria-label="Close panel"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {viewMode === 'map3d' ? (
+              <div className="mt-3 space-y-2.5">
+                <p>
+                  <strong className="text-white">Barclay House &amp; Surroundings:</strong> Rendered
+                  using Google Maps Photorealistic 3D so Barclay House, Whitworth Street West, First
+                  Street, Deansgate viaduct, and Oxford Road appear in true 3D context.
+                </p>
+                <p>
+                  <strong className="text-white">Bird&apos;s-Eye Student Routes:</strong> Open{' '}
+                  <em>Student Routes</em> below or click any coloured landmark pin to preview real
+                  street routes in <strong>Walk Mode</strong> or <strong>Drive Mode</strong> from an
+                  elevated bird&apos;s-eye perspective.
+                </p>
+                <p className="font-mono text-[11px] text-zinc-400">
+                  Origin: {BARCLAY_ORIGIN.lat}° N, {BARCLAY_ORIGIN.lng}° E · Street ODN 32.18 m.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3 space-y-2.5">
+                <p>
+                  <strong className="text-white">Walk Mode:</strong> Click <em>Walk</em> or pick any
+                  room below to step inside at eye height. Drag to look around, move with{' '}
+                  <code className="font-mono">WASD</code> / Arrow keys or the on-screen joystick,
+                  and click any door (or press <code className="font-mono">E</code>) to swing it
+                  open or closed.
+                </p>
+                <p>
+                  <strong className="text-white">Sourced:</strong> 63 m² average, ground floor, 2
+                  bedrooms + separate living. Floor-to-floor GF→1st 3.663 m (Howard &amp; Seddon
+                  E05, 128804/FO/2020).
+                </p>
+                <p className="text-zinc-400">
+                  Layout scaled from Rightmove Apt 02/03 marketing floor plan (approximate, no
+                  printed room dimensions). Lighting baked in Blender Cycles.
+                </p>
+                <div className="pt-1">
+                  <div className="mb-1.5 text-[11px] font-medium text-zinc-400">
+                    Rightmove Floor Plan (Apt 02/03)
+                  </div>
+                  <img
+                    src="/apt02_fp.png"
+                    alt="Barclay House Two Bed Apartment Floor Plan"
+                    className="w-full border border-zinc-800 bg-white p-1"
+                  />
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* Collapsible Bottom Architectural Control Dock — shrinks to a compact tab bar when retracted */}
+        <div
+          className={`pointer-events-none absolute right-0 bottom-9 left-0 z-30 flex flex-col px-3 sm:bottom-8 sm:items-center sm:px-6 ${
+            dockOpen ? 'items-center' : 'items-end'
+          }`}
+        >
+          {!dockOpen ? (
+            <div className="pointer-events-auto flex items-center gap-1 border border-zinc-800 bg-zinc-950/92 p-1 shadow-2xl">
+              <button
+                type="button"
+                onClick={() => setDockOpen(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-900 hover:text-white"
+              >
+                <Compass className="h-3.5 w-3.5 text-amber-400" />
+                <span>Controls</span>
+                <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
+              </button>
+              {viewMode === 'map3d' ? (
+                <button
+                  type="button"
+                  onClick={() => setGuideOpen((o) => !o)}
+                  className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    guideOpen || selectedLandmarkId
+                      ? isDrive
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                      : 'border-cyan-500/50 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                  }`}
+                >
+                  {isDrive ? (
+                    <Car className="h-3.5 w-3.5" />
+                  ) : (
+                    <Footprints className="h-3.5 w-3.5" />
+                  )}
+                  <span>{guideOpen ? 'Hide Routes' : 'Student Routes'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleToggleWalk}
+                  className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                    walkMode
+                      ? 'border-teal-400 bg-teal-600 text-white'
+                      : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                  }`}
+                >
+                  <Footprints className="h-3.5 w-3.5" />
+                  <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
+                </button>
+              )}
+              {selectedLandmark && !routeCardOpen && viewMode === 'map3d' && (
+                <button
+                  type="button"
+                  onClick={() => setRouteCardOpen(true)}
+                  className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-300 hover:text-white"
+                  title="Show active route bar"
+                >
+                  <Eye className="h-3 w-3" />
+                  <span className="hidden sm:inline">Route</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="pointer-events-auto w-full max-w-5xl border border-zinc-800 bg-zinc-950/92 shadow-2xl">
+              {/* Collapse bar */}
+              <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-1.5 text-[11px]">
+                <div className="flex min-w-0 items-center gap-3 text-zinc-400">
+                  <span className="flex items-center gap-1.5 truncate font-medium text-zinc-200">
+                    <Compass className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span className="truncate">
+                      {viewMode === 'interior'
+                        ? walkMode
+                          ? 'Two Bed Apartment · Walk Mode'
+                          : 'Two Bed Apartment · Dollhouse Overview'
+                        : selectedLandmark
+                          ? `Bird's-Eye ${isDrive ? 'Drive' : 'Walk'} · ${selectedLandmark.name} (${activeDuration} min)`
+                          : 'Google Maps 3D · Barclay House & Surroundings'}
+                    </span>
+                  </span>
+                  {viewMode === 'map3d' && (
+                    <span className="hidden font-mono text-[10px] text-zinc-400 tabular-nums sm:inline">
+                      H {camStats.heading}° · T {camStats.tilt}° · R {camStats.range}m
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {viewMode === 'map3d' && (
+                    <button
+                      type="button"
+                      onClick={retractAllPanels}
+                      title="Retract all floating tabs for a clear 3D view"
+                      className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+                    >
+                      <EyeOff className="h-3 w-3" />
+                      <span>Clear UI</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDockOpen(false)}
+                    className="flex items-center gap-1 text-zinc-400 hover:text-white"
+                  >
+                    <span>Minimize</span>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 px-3 py-2 lg:flex-row lg:items-center lg:justify-between">
+                {/* Camera Presets */}
+                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5">
+                  {viewMode === 'map3d' ? (
+                    (Object.keys(EXTERIOR_PRESETS) as ExteriorPresetKey[]).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => selectExteriorPreset(key)}
+                        className={`shrink-0 border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition sm:py-1 ${
+                          extPreset === key && !selectedLandmarkId
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        {EXTERIOR_PRESETS[key].label}
+                      </button>
+                    ))
+                  ) : (
+                    <>
+                      {(Object.keys(INTERIOR_PRESETS) as InteriorPresetKey[]).map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => selectInteriorPreset(key)}
+                          className={`shrink-0 border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition sm:py-1 ${
+                            intPreset === key
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                          }`}
+                        >
+                          {INTERIOR_PRESETS[key].label}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+
+                {/* Mode-specific primary & secondary actions */}
+                {viewMode === 'map3d' ? (
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-2 lg:border-t-0 lg:pt-0">
+                    <button
+                      type="button"
+                      onClick={() => setGuideOpen((o) => !o)}
+                      className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition sm:py-1 ${
+                        guideOpen || selectedLandmarkId
+                          ? isDrive
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                          : 'border-cyan-500/50 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                      }`}
+                    >
+                      {isDrive ? (
+                        <Car className="h-3.5 w-3.5" />
+                      ) : (
+                        <Footprints className="h-3.5 w-3.5" />
+                      )}
+                      <span>Student Routes</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMapStyleMode((m) => (m === 'hybrid' ? 'satellite' : 'hybrid'))
+                      }
+                      className="border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs whitespace-nowrap text-zinc-200 hover:border-zinc-700 sm:py-1"
+                    >
+                      {mapStyleMode === 'hybrid' ? 'Labels: On' : 'Labels: Off'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBarclayPin((p) => !p)}
+                      className={`flex items-center gap-1 border px-2.5 py-1.5 text-xs whitespace-nowrap transition sm:py-1 ${
+                        showBarclayPin
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                      }`}
+                    >
+                      <MapPin className="h-3.5 w-3.5" />
+                      <span>Pin: {showBarclayPin ? 'On' : 'Off'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-2 lg:border-t-0 lg:pt-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleWalk}
+                      className={`flex items-center gap-1.5 border px-3 py-1 text-xs font-semibold whitespace-nowrap transition ${
+                        walkMode
+                          ? 'border-teal-400 bg-teal-600 text-white'
+                          : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                      }`}
+                    >
+                      <Footprints className="h-3.5 w-3.5" />
+                      <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInfoOpen((v) => !v)}
+                      className="border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs whitespace-nowrap text-zinc-200 hover:border-zinc-700"
+                    >
+                      Floor Plan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('map3d')}
+                      className="border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs whitespace-nowrap text-zinc-300 hover:border-zinc-700 hover:text-white"
+                    >
+                      ← Maps 3D
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
