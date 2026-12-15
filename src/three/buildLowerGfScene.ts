@@ -268,73 +268,41 @@ export function buildLowerGfScene(options: {
   );
 
   const windowGlassMat = track(
-    isSoftwareGl
-      ? new THREE.MeshStandardMaterial({
-          name: 'Window_glass',
-          color: 0xdff0ff,
-          transparent: true,
-          opacity: 0.16,
-          roughness: 0.06,
-          metalness: 0.08,
-          envMapIntensity: 0.95,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        })
-      : new THREE.MeshPhysicalMaterial({
-          name: 'Window_glass',
-          color: 0xeaf4ff,
-          roughness: 0.05,
-          metalness: 0.06,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.05,
-          transparent: true,
-          opacity: 0.16,
-          envMapIntensity: 1.25,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        })
+    new THREE.MeshStandardMaterial({
+      name: 'Window_glass',
+      color: 0xe6f2ff,
+      transparent: true,
+      opacity: 0.16,
+      roughness: 0.06,
+      metalness: 0.08,
+      envMapIntensity: 1.1,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
   );
 
   const glassClearMat = track(
-    isSoftwareGl
-      ? new THREE.MeshStandardMaterial({
-          color: 0xd8e8ee,
-          transparent: true,
-          opacity: 0.28,
-          roughness: 0.08,
-          metalness: 0.05,
-          depthWrite: false,
-        })
-      : new THREE.MeshPhysicalMaterial({
-          color: 0xe6f2f6,
-          roughness: 0.06,
-          metalness: 0.05,
-          clearcoat: 1.0,
-          transparent: true,
-          opacity: 0.28,
-          depthWrite: false,
-        })
+    new THREE.MeshStandardMaterial({
+      color: 0xe0eef4,
+      transparent: true,
+      opacity: 0.28,
+      roughness: 0.08,
+      metalness: 0.05,
+      envMapIntensity: 1.0,
+      depthWrite: false,
+    })
   );
 
   const waterBathMat = track(
-    isSoftwareGl
-      ? new THREE.MeshStandardMaterial({
-          color: 0xb7d7e0,
-          transparent: true,
-          opacity: 0.42,
-          roughness: 0.08,
-          metalness: 0.05,
-          depthWrite: false,
-        })
-      : new THREE.MeshPhysicalMaterial({
-          color: 0xb7d7e0,
-          roughness: 0.06,
-          metalness: 0.05,
-          clearcoat: 0.9,
-          transparent: true,
-          opacity: 0.42,
-          depthWrite: false,
-        })
+    new THREE.MeshStandardMaterial({
+      color: 0xb7d7e0,
+      transparent: true,
+      opacity: 0.42,
+      roughness: 0.08,
+      metalness: 0.06,
+      envMapIntensity: 1.05,
+      depthWrite: false,
+    })
   );
 
   const doorTimberMat = track(
@@ -359,11 +327,11 @@ export function buildLowerGfScene(options: {
   );
 
   const chromeMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xe4e8ee,
-      roughness: 0.14,
+      roughness: 0.12,
       metalness: 0.96,
-      clearcoat: 0.4,
+      envMapIntensity: 1.3,
     })
   );
 
@@ -405,64 +373,51 @@ export function buildLowerGfScene(options: {
   );
 
   const throwFabricMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: fabD,
       normalMap: fabN,
       color: 0xa6694a,
-      roughness: 0.95,
+      roughness: 0.92,
       metalness: 0.0,
-      sheen: 0.8,
-      sheenRoughness: 0.65,
-      sheenColor: new THREE.Color(0xd29779),
     })
   );
 
   const bedLinenMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: fabD,
       normalMap: fabN,
       color: 0xdcd7ce,
-      roughness: 0.92,
+      roughness: 0.9,
       metalness: 0.0,
-      sheen: 0.78,
-      sheenRoughness: 0.68,
-      sheenColor: new THREE.Color(0xf2efe8),
     })
   );
 
   const pillowFabricMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: fabD,
       normalMap: fabN,
       color: 0xe8e4dc,
-      roughness: 0.9,
+      roughness: 0.88,
       metalness: 0.0,
-      sheen: 0.75,
-      sheenRoughness: 0.65,
-      sheenColor: new THREE.Color(0xf6f3ee),
     })
   );
 
   const towelMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: fabD,
       normalMap: fabN,
       color: 0xeae5dc,
-      roughness: 0.95,
-      sheen: 0.8,
-      sheenRoughness: 0.7,
+      roughness: 0.94,
+      metalness: 0.0,
     })
   );
 
   const curtainMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: curtainTex,
       color: 0xefe9dd,
-      roughness: 0.92,
+      roughness: 0.9,
       metalness: 0.0,
-      sheen: 0.7,
-      sheenRoughness: 0.72,
-      sheenColor: new THREE.Color(0xf8f3eb),
       transparent: true,
       opacity: 0.9,
       side: THREE.DoubleSide,
@@ -540,36 +495,31 @@ export function buildLowerGfScene(options: {
   );
 
   const hobGlassMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: hobTex,
-      roughness: 0.14,
-      metalness: 0.1,
-      clearcoat: 0.8,
-      clearcoatRoughness: 0.1,
+      roughness: 0.12,
+      metalness: 0.14,
+      envMapIntensity: 1.2,
     })
   );
 
   const screenGlassMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: tvTex,
       emissiveMap: tvTex,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 0.38,
       roughness: 0.14,
-      metalness: 0.08,
-      clearcoat: 0.75,
-      clearcoatRoughness: 0.12,
-      envMapIntensity: 1.0,
+      metalness: 0.1,
+      envMapIntensity: 1.15,
     })
   );
 
   const mirrorMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xd9e1e8,
-      roughness: 0.06,
-      metalness: 0.92,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      roughness: 0.05,
+      metalness: 0.95,
       envMapIntensity: 1.4,
     })
   );
@@ -625,14 +575,11 @@ export function buildLowerGfScene(options: {
   );
 
   const rugMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       map: rugTex,
       color: 0xd8cfc0,
-      roughness: 0.98,
+      roughness: 0.96,
       metalness: 0.0,
-      sheen: 0.88,
-      sheenRoughness: 0.82,
-      sheenColor: new THREE.Color(0xe6dfd2),
     })
   );
 
@@ -647,13 +594,11 @@ export function buildLowerGfScene(options: {
   );
 
   const lampShadeMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xf4eadb,
       emissive: 0xffb86b,
       emissiveIntensity: 1.2,
       roughness: 0.78,
-      sheen: 0.7,
-      sheenRoughness: 0.7,
       side: THREE.DoubleSide,
     })
   );
@@ -2540,15 +2485,13 @@ export function buildLowerGfScene(options: {
 
   // Rochdale Canal water along north windows
   const canalWaterMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x162934,
       normalMap: canalNormalTex,
       normalScale: new THREE.Vector2(0.45, 0.45),
       roughness: 0.09,
-      metalness: 0.12,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
-      envMapIntensity: 1.2,
+      metalness: 0.16,
+      envMapIntensity: 1.25,
     })
   );
   const canalWater = new THREE.Mesh(track(new THREE.PlaneGeometry(62, 24)), canalWaterMat);
@@ -2707,7 +2650,7 @@ export function buildLowerGfScene(options: {
   };
 
   // Three towpath lamp posts overlooking Rochdale Canal & north ground-floor apartments
-  buildStreetLampPost(-10.0, 0.07, -0.68, 0.0, towpathGroup, true);
+  buildStreetLampPost(-10.0, 0.07, -0.68, 0.0, towpathGroup, false);
   buildStreetLampPost(0.0, 0.07, -0.68, 0.0, towpathGroup, true);
   buildStreetLampPost(10.0, 0.07, -0.68, 0.0, towpathGroup, false);
 
@@ -2857,40 +2800,19 @@ export function buildLowerGfScene(options: {
   groundPlane.receiveShadow = true;
   root.add(groundPlane);
 
-  // ─── 8. NORTH CANAL SOFTBOXES & INTERIOR WARM POINT LIGHTS (SYNCED TO TIME OF DAY) ───
-  if (!isSoftwareGl) {
-    const northAngle = -Math.atan2(northFacadeZ(8.5) - northFacadeZ(-10.2), 18.7);
-    const softboxes: ReadonlyArray<{ x: number; y: number; z: number; w: number; h: number }> = [
-      { x: -7.0, y: 0.72, z: northFacadeZ(-7.0) + 0.32, w: 3.4, h: 1.9 },
-      { x: 1.5, y: 0.72, z: northFacadeZ(1.5) + 0.32, w: 3.6, h: 1.9 },
-      { x: 6.2, y: 0.72, z: northFacadeZ(6.2) + 0.32, w: 3.0, h: 1.9 },
-    ];
-    for (const sb of softboxes) {
-      const rectLight = new THREE.RectAreaLight(0xdcebff, 0.75, sb.w, sb.h);
-      rectLight.position.set(sb.x, sb.y, sb.z);
-      rectLight.rotation.y = northAngle + Math.PI;
-      root.add(rectLight);
-      windowRectLights.push(rectLight);
-    }
-  }
-
+  // ─── 8. INTERIOR WARM POINT LIGHTS & EXTERIOR STREET LAMPS (SYNCED TO TIME OF DAY) ───
   const clusteredPointLights: ReadonlyArray<readonly [number, number, number]> = [
-    [-7.5, 2.25, -0.4],
-    [-8.1, 2.25, 3.3],
-    [-3.6, 2.25, 0.2],
-    [0.8, 2.25, -2.5],
-    [2.5, 2.25, 0.5],
-    [-0.2, 2.25, 3.3],
-    [7.0, 2.25, -3.2],
-    [7.8, 2.25, 1.4],
+    [-6.2, 2.22, -0.1],
+    [1.8, 2.22, 0.1],
+    [7.5, 2.22, -0.6],
   ];
-  // Two south/east exterior street lamps on Whitworth St West pavement & East Terrace
-  buildStreetLampPost(-7.2, -1.0, 7.2, Math.PI, root, true);
+  // South/east exterior street lamps on Whitworth St West pavement & East Terrace
+  buildStreetLampPost(-7.2, -1.0, 7.2, Math.PI, root, false);
   buildStreetLampPost(2.0, -1.0, 7.2, Math.PI, root, false);
   buildStreetLampPost(14.35, -0.14, 3.65, -Math.PI * 0.68, root, true);
 
   for (const [lx, ly, lz] of clusteredPointLights) {
-    const pl = new THREE.PointLight(0xffb060, 6.5, 7.8, 1.65);
+    const pl = new THREE.PointLight(0xffb060, 6.5, 11.5, 1.35);
     pl.position.set(lx, ly, lz);
     pl.castShadow = false;
     root.add(pl);

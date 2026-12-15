@@ -2,11 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   TIME_OF_DAY_PRESETS,
   sunPos,
@@ -50,6 +45,7 @@ export function ThreeLowerGfViewer({
 
   const [ready, setReady] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [doorHint, setDoorHint] = useState<string | null>(null);
   const [currentDatum, setCurrentDatum] = useState<'0.000' | '-0.700'>('-0.700');
 
@@ -90,17 +86,28 @@ export function ThreeLowerGfViewer({
     let initRafId = 0;
     let cleanupFn: (() => void) | null = null;
 
-    const initScene = async () => {
+    const initScene = () => {
       if (disposed) return;
 
-      let hasWebGL = false;
-      try {
-        const testCanvas = document.createElement('canvas');
-        hasWebGL = !!(testCanvas.getContext('webgl2') || testCanvas.getContext('webgl'));
-      } catch {
-        hasWebGL = false;
-      }
-      if (!hasWebGL) {
+      const probe = (() => {
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2') || c.getContext('webgl');
+          if (!gl) return { hasWebGL: false, isSoftwareGl: true };
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+          const gpu = String(gl.getParameter(param));
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+          return {
+            hasWebGL: true,
+            isSoftwareGl: /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu),
+          };
+        } catch {
+          return { hasWebGL: false, isSoftwareGl: false };
+        }
+      })();
+
+      if (!probe.hasWebGL) {
         if (!disposed) {
           setWebglError(
             'This browser or device does not have WebGL enabled, so the Lower Ground Floor 3D view cannot run.'
@@ -109,20 +116,7 @@ export function ThreeLowerGfViewer({
         return;
       }
 
-      const isSoftwareGl = (() => {
-        try {
-          const c = document.createElement('canvas');
-          const gl = c.getContext('webgl2') || c.getContext('webgl');
-          if (!gl) return true;
-          const ext = gl.getExtension('WEBGL_debug_renderer_info');
-          const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-          const gpu = String(gl.getParameter(param));
-          gl.getExtension('WEBGL_lose_context')?.loseContext();
-          return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-        } catch {
-          return false;
-        }
-      })();
+      const isSoftwareGl = probe.isSoftwareGl;
 
       let renderer: THREE.WebGLRenderer;
       try {
@@ -167,17 +161,18 @@ export function ThreeLowerGfViewer({
 
       const onContextLost = (e: Event) => {
         e.preventDefault();
-        setWebglError('3D graphics context was interrupted. Switch tabs or reload to restore.');
+        if (!disposed) {
+          setWebglError('3D graphics context was interrupted. Click Retry or switch tabs to restore.');
+        }
       };
       const onContextRestored = () => {
-        setWebglError(null);
+        if (!disposed) {
+          setWebglError(null);
+          requestRender();
+        }
       };
       renderer.domElement.addEventListener('webglcontextlost', onContextLost);
       renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
-
-      if (!isSoftwareGl) {
-        RectAreaLightUniformsLib.init();
-      }
 
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x18181b);
@@ -205,7 +200,7 @@ export function ThreeLowerGfViewer({
 
     const sunLight = new THREE.DirectionalLight(0xfff4e0, 1.25);
     sunLight.castShadow = !isSoftwareGl;
-    const shadowRes = isMobile ? 1024 : 2048;
+    const shadowRes = isMobile ? 512 : 1024;
     sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     sunLight.shadow.camera.left = -16;
     sunLight.shadow.camera.right = 16;
@@ -213,13 +208,13 @@ export function ThreeLowerGfViewer({
     sunLight.shadow.camera.bottom = -11;
     sunLight.shadow.camera.near = 1;
     sunLight.shadow.camera.far = 54;
-    sunLight.shadow.bias = -0.00045;
-    sunLight.shadow.normalBias = 0.018;
-    sunLight.shadow.radius = 2.8;
+    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.normalBias = 0.02;
+    sunLight.shadow.radius = 2.0;
     scene.add(sunLight);
 
-    const fillLight = new THREE.DirectionalLight(0xbcd4f5, 0.14);
-    fillLight.position.set(-14, 12, 16);
+    const fillLight = new THREE.DirectionalLight(0xdcebff, 0.28);
+    fillLight.position.set(-4, 7, -14);
     fillLight.castShadow = false;
     scene.add(fillLight);
 
@@ -231,24 +226,6 @@ export function ThreeLowerGfViewer({
     });
     scene.add(resources.root);
     resources.setWallTypeOverlay(showWallTypesRef.current);
-
-    let composer: EffectComposer | null = null;
-    if (!isSoftwareGl) {
-      const initW = Math.max(1, host.clientWidth);
-      const initH = Math.max(1, host.clientHeight);
-      composer = new EffectComposer(renderer);
-      composer.setPixelRatio(dprMax);
-      composer.setSize(initW, initH);
-      composer.addPass(new RenderPass(scene, camera));
-      const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(initW, initH),
-        0.08,
-        0.35,
-        0.98
-      );
-      composer.addPass(bloomPass);
-      composer.addPass(new OutputPass());
-    }
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -352,11 +329,7 @@ export function ThreeLowerGfViewer({
         currentPreset === 'g11_overview';
       resources.ceilingMesh.visible = !(isOverview || camera.position.y >= 2.05);
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
       return keepLooping;
     };
 
@@ -374,7 +347,18 @@ export function ThreeLowerGfViewer({
           renderBusy = false;
           return;
         }
-        const needMore = tickFrame(now);
+        let needMore = false;
+        try {
+          needMore = tickFrame(now);
+        } catch (err) {
+          renderBusy = false;
+          if (!disposed) {
+            setWebglError(
+              `Lower Ground Floor 3D render error (${err instanceof Error ? err.message : 'unknown error'}).`
+            );
+          }
+          return;
+        }
         const done = () => {
           renderBusy = false;
           if (needMore || renderDirty) {
@@ -410,12 +394,12 @@ export function ThreeLowerGfViewer({
       noon: {
         exposure: 0.84,
         sun: 1.25,
-        hemi: 0.38,
-        fill: 0.14,
-        env: 0.28,
+        hemi: 0.42,
+        fill: 0.28,
+        env: 0.3,
         rect: 0.75,
         rectColor: 0xe3efff,
-        point: 0.6,
+        point: 1.1,
         emissive: 0.55,
         extLight: 0.0,
         streetEmissive: 0.0,
@@ -425,12 +409,12 @@ export function ThreeLowerGfViewer({
       morning: {
         exposure: 0.82,
         sun: 1.0,
-        hemi: 0.34,
-        fill: 0.14,
-        env: 0.26,
+        hemi: 0.38,
+        fill: 0.26,
+        env: 0.28,
         rect: 0.65,
         rectColor: 0xffe9cf,
-        point: 1.4,
+        point: 2.2,
         emissive: 0.85,
         extLight: 0.0,
         streetEmissive: 0.0,
@@ -440,14 +424,14 @@ export function ThreeLowerGfViewer({
       golden: {
         exposure: 0.8,
         sun: 0.9,
-        hemi: 0.3,
-        fill: 0.12,
-        env: 0.22,
+        hemi: 0.34,
+        fill: 0.22,
+        env: 0.24,
         rect: 0.55,
         rectColor: 0xffcf99,
-        point: 3.0,
+        point: 4.5,
         emissive: 1.35,
-        extLight: 4.6,
+        extLight: 6.5,
         streetEmissive: 1.85,
         streetPool: 0.22,
         backdropScale: 0.74,
@@ -455,14 +439,14 @@ export function ThreeLowerGfViewer({
       night: {
         exposure: 0.84,
         sun: 0.34,
-        hemi: 0.22,
-        fill: 0.1,
-        env: 0.15,
+        hemi: 0.24,
+        fill: 0.14,
+        env: 0.16,
         rect: 0.22,
         rectColor: 0x5c7ca8,
-        point: 6.0,
+        point: 9.0,
         emissive: 2.25,
-        extLight: 13.0,
+        extLight: 17.0,
         streetEmissive: 3.6,
         streetPool: 0.45,
         backdropScale: 0.44,
@@ -493,12 +477,8 @@ export function ThreeLowerGfViewer({
       fog.color.setHex(tod.sceneBg);
       renderer.toneMappingExposure = profile.exposure;
 
+      fillLight.color.setHex(profile.rectColor);
       fillLight.intensity = profile.fill;
-
-      for (const rl of resources.windowRectLights) {
-        rl.intensity = profile.rect;
-        rl.color.setHex(profile.rectColor);
-      }
 
       for (const em of resources.emissiveMaterials) {
         em.emissiveIntensity = profile.emissive;
@@ -793,7 +773,6 @@ export function ThreeLowerGfViewer({
       const w = Math.max(1, host.clientWidth);
       const h = Math.max(1, host.clientHeight);
       renderer.setSize(w, h);
-      composer?.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       requestRender();
@@ -866,10 +845,10 @@ export function ThreeLowerGfViewer({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       resources.dispose();
-      composer?.dispose();
       envTarget.dispose();
       controls.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }
@@ -877,14 +856,15 @@ export function ThreeLowerGfViewer({
     };
     cleanupFn = cleanupScene;
 
-    if (!isSoftwareGl && typeof renderer.compileAsync === 'function') {
+    resources.setWallTypeOverlay(showWallTypesRef.current);
+    applyTimeOfDay(timeOfDayRef.current);
+
+    if (!isSoftwareGl) {
       try {
-        await renderer.compileAsync(scene, camera);
+        renderer.compile(scene, camera);
       } catch {
-        if (!disposed) renderer.compile(scene, camera);
+        // Non-fatal: first render will compile visible materials
       }
-    } else if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
     }
 
     if (disposed) {
@@ -892,21 +872,21 @@ export function ThreeLowerGfViewer({
       return;
     }
 
-    resources.setWallTypeOverlay(showWallTypesRef.current);
-    applyTimeOfDay(timeOfDayRef.current);
     sceneReady = true;
     setReady(true);
     requestRender();
     };
 
     initRafId = requestAnimationFrame(() => {
-      initScene().catch((err) => {
+      try {
+        initScene();
+      } catch (err) {
         if (!disposed) {
           setWebglError(
             `Could not initialize Lower Ground Floor 3D scene (${err instanceof Error ? err.message : 'unknown error'}).`
           );
         }
-      });
+      }
     });
 
     return () => {
@@ -914,7 +894,7 @@ export function ThreeLowerGfViewer({
       if (initRafId) cancelAnimationFrame(initRafId);
       cleanupFn?.();
     };
-  }, [isMobile]);
+  }, [isMobile, retryNonce]);
 
   const didMountPresetRef = useRef(false);
   useEffect(() => {
@@ -1007,6 +987,17 @@ export function ThreeLowerGfViewer({
         <div className="max-w-md border border-zinc-800 bg-zinc-900 p-5 text-sm text-zinc-200">
           <div className="font-semibold text-red-400">WebGL Unavailable</div>
           <p className="mt-2 text-xs text-zinc-400">{webglError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setWebglError(null);
+              setReady(false);
+              setRetryNonce((n) => n + 1);
+            }}
+            className="mt-4 border border-amber-500/60 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+          >
+            Retry 3D View
+          </button>
         </div>
       </div>
     );

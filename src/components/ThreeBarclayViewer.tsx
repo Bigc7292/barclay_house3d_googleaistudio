@@ -4,10 +4,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   APARTMENT_DOORS,
   INTERIOR_PRESETS,
@@ -81,34 +77,32 @@ export function ThreeBarclayViewer({
     const host = containerRef.current;
     if (!host) return;
 
-    let hasWebGL = false;
-    try {
-      const testCanvas = document.createElement('canvas');
-      hasWebGL = !!(testCanvas.getContext('webgl2') || testCanvas.getContext('webgl'));
-    } catch {
-      hasWebGL = false;
-    }
-    if (!hasWebGL) {
+    const probe = (() => {
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) return { hasWebGL: false, isSoftwareGl: true };
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param));
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return {
+          hasWebGL: true,
+          isSoftwareGl: /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu),
+        };
+      } catch {
+        return { hasWebGL: false, isSoftwareGl: false };
+      }
+    })();
+
+    if (!probe.hasWebGL) {
       setWebglError(
         'This browser or device does not have WebGL enabled, so the Two Bed apartment 3D view cannot run.'
       );
       return;
     }
 
-    const isSoftwareGl = (() => {
-      try {
-        const c = document.createElement('canvas');
-        const gl = c.getContext('webgl2') || c.getContext('webgl');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return false;
-      }
-    })();
+    const isSoftwareGl = probe.isSoftwareGl;
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -139,8 +133,12 @@ export function ThreeBarclayViewer({
     const dprMax = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
     renderer.setPixelRatio(dprMax);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 0.84;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    if (!isSoftwareGl) {
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -149,13 +147,13 @@ export function ThreeBarclayViewer({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x18181b);
-    const fog = new THREE.FogExp2(0x18181b, 0.01);
+    const fog = new THREE.FogExp2(0x18181b, 0.008);
     scene.fog = fog;
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.55;
+    scene.environmentIntensity = 0.3;
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.03, 200);
@@ -169,31 +167,25 @@ export function ThreeBarclayViewer({
     controls.zoomSpeed = 0.9;
     controls.addEventListener('change', requestRender);
 
-    const hemi = new THREE.HemisphereLight(0xffdcb8, 0x8f7458, 0.8);
+    const hemi = new THREE.HemisphereLight(0xffdcb8, 0x8f7458, 0.44);
     scene.add(hemi);
 
-    const sunLight = new THREE.DirectionalLight(0xfff4e0, 1.5);
+    const sunLight = new THREE.DirectionalLight(0xfff4e0, 1.1);
+    if (!isSoftwareGl) {
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.set(isMobile ? 512 : 1024, isMobile ? 512 : 1024);
+      sunLight.shadow.camera.near = 2;
+      sunLight.shadow.camera.far = 48;
+      sunLight.shadow.camera.left = -7.5;
+      sunLight.shadow.camera.right = 7.5;
+      sunLight.shadow.camera.top = 7.5;
+      sunLight.shadow.camera.bottom = -7.5;
+      sunLight.shadow.bias = -0.0004;
+      sunLight.shadow.normalBias = 0.02;
+    }
     scene.add(sunLight);
 
-    let composer: EffectComposer | null = null;
-    if (!isSoftwareGl) {
-      const initW = Math.max(1, host.clientWidth);
-      const initH = Math.max(1, host.clientHeight);
-      composer = new EffectComposer(renderer);
-      composer.setPixelRatio(dprMax);
-      composer.setSize(initW, initH);
-      composer.addPass(new RenderPass(scene, camera));
-      const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(initW, initH),
-        0.18,
-        0.4,
-        0.9
-      );
-      composer.addPass(bloomPass);
-      composer.addPass(new OutputPass());
-    }
-
-    const bakeTintUniform = { value: new THREE.Vector3(1.0, 1.0, 1.0) };
+    const bakeTintUniform = { value: new THREE.Vector3(0.76, 0.76, 0.75) };
     const pointLights: THREE.PointLight[] = [];
     const streetLights: THREE.PointLight[] = [];
     const streetLampGlobeMat = new THREE.MeshStandardMaterial({
@@ -284,14 +276,16 @@ export function ThreeBarclayViewer({
               sh.fragmentShader.replace(
                 '#include <map_fragment>',
                 `#include <map_fragment>
-                 diffuseColor.rgb*=vec3(0.68,0.61,0.52)*uTodTint;
+                 diffuseColor.rgb*=vec3(0.64,0.59,0.52)*uTodTint;
                  float L=max(diffuseColor.r,max(diffuseColor.g,diffuseColor.b));
-                 float hot=smoothstep(0.58,0.9,L);
-                 diffuseColor.rgb=mix(diffuseColor.rgb,vec3(1.0,0.84,0.65)*uTodTint*min(L,0.94),hot*0.78);`
+                 float hot=smoothstep(0.48,0.88,L);
+                 diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.92,0.82,0.70)*uTodTint*min(L,0.78),hot*0.62);`
               );
           };
-          m.customProgramCacheKey = () => 'bake-knee-tod';
+          m.customProgramCacheKey = () => 'bake-knee-tod-v2';
           mesh.material = m;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
           return;
         }
 
@@ -304,8 +298,8 @@ export function ThreeBarclayViewer({
           }
           const artMat = new THREE.MeshBasicMaterial({
             map: mp,
-            color: 0xd8d2ca,
-            toneMapped: false,
+            color: 0xbab2a6,
+            toneMapped: true,
           });
           artMaterials.push(artMat);
           mesh.material = artMat;
@@ -315,7 +309,7 @@ export function ThreeBarclayViewer({
         if (/backdrop/i.test(mesh.name)) {
           const bdMat = new THREE.MeshBasicMaterial({
             map: streetBackdropTex,
-            toneMapped: false,
+            toneMapped: true,
             side: THREE.DoubleSide,
           });
           backdropMaterials.push(bdMat);
@@ -332,7 +326,7 @@ export function ThreeBarclayViewer({
                 opacity: 0.14,
                 roughness: 0.06,
                 metalness: 0.05,
-                envMapIntensity: 0.9,
+                envMapIntensity: 0.65,
                 depthWrite: false,
                 side: THREE.DoubleSide,
               })
@@ -340,12 +334,12 @@ export function ThreeBarclayViewer({
                 name: 'Window_glass',
                 color: 0xf4f9ff,
                 transparent: true,
-                opacity: 0.16,
+                opacity: 0.14,
                 roughness: 0.05,
                 metalness: 0.04,
                 clearcoat: 1.0,
                 clearcoatRoughness: 0.05,
-                envMapIntensity: 1.2,
+                envMapIntensity: 0.8,
                 depthWrite: false,
                 side: THREE.DoubleSide,
               });
@@ -363,11 +357,13 @@ export function ThreeBarclayViewer({
               color: 0x1c2c4a,
               roughness: 1,
               metalness: 0,
-              sheen: 0.85,
-              sheenRoughness: 0.56,
+              sheen: 0.78,
+              sheenRoughness: 0.6,
               sheenColor: new THREE.Color(0x4b6a96),
-              envMapIntensity: 0.28,
+              envMapIntensity: 0.22,
             });
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
             mat.dispose();
             return;
           } else if (/boucle/i.test(matName)) {
@@ -376,14 +372,16 @@ export function ThreeBarclayViewer({
               map: fabTex.d,
               normalMap: fabTex.n,
               roughnessMap: fabTex.r,
-              color: 0xe6d9c4,
+              color: 0xdccbb4,
               roughness: 1,
               metalness: 0,
-              sheen: 0.82,
-              sheenRoughness: 0.64,
-              sheenColor: new THREE.Color(0xf7efe4),
-              envMapIntensity: 0.28,
+              sheen: 0.7,
+              sheenRoughness: 0.68,
+              sheenColor: new THREE.Color(0xede2d4),
+              envMapIntensity: 0.2,
             });
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
             mat.dispose();
             return;
           } else if (/oak|Floor_light/i.test(matName)) {
@@ -391,14 +389,19 @@ export function ThreeBarclayViewer({
             mat.roughnessMap = oakTex.r;
             mat.roughness = 1;
             mat.metalness = 0;
+            mat.envMapIntensity = 0.26;
             mat.normalScale.set(0.65, 0.65);
             mat.needsUpdate = true;
           } else if (matName === 'TV_screen') {
             mat.color.set(0x101820);
             mat.roughness = 0.14;
             mat.metalness = 0.05;
-            mat.envMapIntensity = 1.15;
+            mat.envMapIntensity = 0.75;
+          } else {
+            mat.envMapIntensity = Math.min(mat.envMapIntensity ?? 1, 0.38);
           }
+          mesh.castShadow = !/^Ceiling/.test(mesh.name);
+          mesh.receiveShadow = !/^Ceiling/.test(mesh.name);
           const phys = mat as unknown as THREE.MeshPhysicalMaterial;
           if ('clearcoat' in phys && phys.clearcoat > 0) {
             phys.clearcoat = 0;
@@ -571,12 +574,12 @@ export function ThreeBarclayViewer({
         sl.intensity = extLightIntensity;
       }
       for (const bd of backdropMaterials) {
-        bd.color.setHex(tod.backdropTint);
+        bd.color
+          .setHex(tod.backdropTint)
+          .multiplyScalar(todKey === 'night' ? 0.65 : todKey === 'golden' ? 0.78 : 0.82);
       }
       for (const art of artMaterials) {
-        art.color
-          .setHex(todKey === 'night' ? 0xa39789 : 0xd8d2ca)
-          .multiplyScalar(todKey === 'golden' ? 1.02 : 1);
+        art.color.setHex(todKey === 'night' ? 0x6e655c : todKey === 'golden' ? 0xb8a48c : 0xbab2a6);
       }
       requestRender();
     };
@@ -873,7 +876,6 @@ export function ThreeBarclayViewer({
       const w = Math.max(1, host.clientWidth);
       const h = Math.max(1, host.clientHeight);
       renderer.setSize(w, h);
-      composer?.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       requestRender();
@@ -972,11 +974,7 @@ export function ThreeBarclayViewer({
         ceilMesh.visible = !(currentPreset === 'interior' || camera.position.y >= 2.95);
       }
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
       if (keepLooping) scheduleFrame();
     };
 
@@ -1011,9 +1009,9 @@ export function ThreeBarclayViewer({
           mats.forEach((m) => m.dispose());
         }
       });
-      composer?.dispose();
       controls.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }

@@ -36,13 +36,13 @@ import {
   type Map3DMotionVector,
   type Map3DNavCommand,
 } from './components/GoogleMap3DSurroundings';
+import { InternalSpacesDrawer } from './components/InternalSpacesDrawer';
 import { LowerGfPlanModal } from './components/LowerGfPlanModal';
 import { ThreeBarclayViewer } from './components/ThreeBarclayViewer';
 import { ThreeLowerGfViewer } from './components/ThreeLowerGfViewer';
 import {
   BARCLAY_ORIGIN,
   EXTERIOR_PRESETS,
-  INTERIOR_PRESETS,
   STUDENT_LANDMARKS,
   TIME_OF_DAY_PRESETS,
   buildWalkWaypointsFromRoute,
@@ -59,8 +59,14 @@ import {
   type LowerGfPresetKey,
   type LowerGfUnitId,
 } from './data/lowerGfPlan';
+import {
+  getLowerGfVisibleViewpoints,
+  getSpaceById,
+  getTwoBedViewpoints,
+  type InteriorSpaceId,
+} from './data/interiorSpaces';
 
-type AppViewMode = 'map3d' | 'interior' | 'lowergf';
+type AppViewMode = 'map3d' | InteriorSpaceId;
 
 function detectMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -106,6 +112,8 @@ export default function App() {
   }, []);
 
   const [viewMode, setViewMode] = useState<AppViewMode>('map3d');
+  const [lastInteriorSpace, setLastInteriorSpace] = useState<InteriorSpaceId>('interior');
+  const [spacesDrawerOpen, setSpacesDrawerOpen] = useState(false);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDayKey>('noon');
   const [extPreset, setExtPreset] = useState<ExteriorPresetKey>('street');
   const [intPreset, setIntPreset] = useState<InteriorPresetKey>('interior');
@@ -199,6 +207,7 @@ export default function App() {
     setGuideOpen(false);
     setDockOpen(false);
     setInfoOpen(false);
+    setSpacesDrawerOpen(false);
     setRouteCardOpen(false);
   }, []);
 
@@ -344,33 +353,103 @@ export default function App() {
     }
   }, [lgfWalkMode, lgfPreset, lgfUnit, selectLgfPreset, selectLgfUnit]);
 
-  const visibleLgfPresets = useMemo(() => {
-    const allKeys = Object.keys(LOWER_GF_PRESETS) as LowerGfPresetKey[];
-    if (lgfUnit === 'all') {
-      return allKeys.filter(
-        (k) =>
-          k === 'lgf_all' ||
-          k === 'g13_overview' ||
-          k === 'g12_overview' ||
-          k === 'g11_overview'
-      );
-    }
-    return allKeys.filter((k) => LOWER_GF_PRESETS[k].unit === lgfUnit);
-  }, [lgfUnit]);
+  const activeInteriorSpaceDef = useMemo(
+    () => getSpaceById(viewMode === 'map3d' ? lastInteriorSpace : viewMode),
+    [viewMode, lastInteriorSpace]
+  );
+
+  const activeInteriorViewpoints = useMemo(() => {
+    if (viewMode === 'interior') return getTwoBedViewpoints();
+    if (viewMode === 'lowergf') return getLowerGfVisibleViewpoints(lgfUnit);
+    return [];
+  }, [viewMode, lgfUnit]);
+
+  const activeViewpointIdx = useMemo(() => {
+    if (!activeInteriorViewpoints.length) return -1;
+    const targetKey = viewMode === 'interior' ? intPreset : lgfPreset;
+    const idx = activeInteriorViewpoints.findIndex((vp) => vp.presetKey === targetKey);
+    return idx >= 0 ? idx : 0;
+  }, [activeInteriorViewpoints, viewMode, intPreset, lgfPreset]);
+
+  const activeViewpoint =
+    activeViewpointIdx >= 0 ? activeInteriorViewpoints[activeViewpointIdx] ?? null : null;
+
+  const stepInteriorViewpoint = useCallback(
+    (delta: -1 | 1) => {
+      if (!activeInteriorViewpoints.length) return;
+      const len = activeInteriorViewpoints.length;
+      const nextIdx = (((activeViewpointIdx >= 0 ? activeViewpointIdx : 0) + delta) % len + len) % len;
+      const nextVp = activeInteriorViewpoints[nextIdx];
+      if (!nextVp) return;
+      if (nextVp.spaceId === 'interior') {
+        selectInteriorPreset(nextVp.presetKey as InteriorPresetKey);
+      } else {
+        selectLgfPreset(nextVp.presetKey as LowerGfPresetKey);
+      }
+    },
+    [activeInteriorViewpoints, activeViewpointIdx, selectInteriorPreset, selectLgfPreset]
+  );
 
   const switchMode = useCallback((next: AppViewMode) => {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
+    setSpacesDrawerOpen(false);
     setViewMode(next);
     if (next === 'interior') {
+      setLastInteriorSpace('interior');
       setIntPreset('interior');
       setWalkMode(false);
       setPresetNonce((n) => n + 1);
     } else if (next === 'lowergf') {
+      setLastInteriorSpace('lowergf');
       setLgfUnit('all');
       setLgfPreset('lgf_all');
       setLgfWalkMode(false);
       setLgfPresetNonce((n) => n + 1);
+    }
+  }, []);
+
+  const handleSelectTwoBedFromDrawer = useCallback((presetKey: InteriorPresetKey) => {
+    setOrbitActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setViewMode('interior');
+    setLastInteriorSpace('interior');
+    setIntPreset(presetKey);
+    setWalkMode(presetKey !== 'interior');
+    setPresetNonce((n) => n + 1);
+  }, []);
+
+  const handleSelectLgfFromDrawer = useCallback(
+    (presetKey: LowerGfPresetKey, unitId?: LowerGfUnitId) => {
+      setOrbitActive(false);
+      setBirdsEyeFlyPlaying(false);
+      setViewMode('lowergf');
+      setLastInteriorSpace('lowergf');
+      const preset = LOWER_GF_PRESETS[presetKey];
+      const resolvedUnit: LowerGfUnitId =
+        unitId ?? (preset?.unit && preset.unit !== 'all' ? preset.unit : 'all');
+      const isOverview =
+        presetKey === 'lgf_all' ||
+        presetKey === 'g13_overview' ||
+        presetKey === 'g12_overview' ||
+        presetKey === 'g11_overview';
+      setLgfUnit(resolvedUnit);
+      setLgfPreset(presetKey);
+      setLgfWalkMode(!isOverview);
+      setLgfPresetNonce((n) => n + 1);
+    },
+    []
+  );
+
+  const handleOpenPlanFromDrawer = useCallback((spaceId: InteriorSpaceId) => {
+    setOrbitActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setViewMode(spaceId);
+    setLastInteriorSpace(spaceId);
+    if (spaceId === 'lowergf') {
+      setLgfPlanOpen(true);
+    } else {
+      setInfoOpen(true);
     }
   }, []);
 
@@ -501,47 +580,73 @@ export default function App() {
             <button
               type="button"
               onClick={() => switchMode('map3d')}
-              className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
                 viewMode === 'map3d'
                   ? 'bg-amber-500 text-zinc-950'
                   : 'text-zinc-300 hover:text-white'
               }`}
             >
-              <Globe className="h-3.5 w-3.5" />
+              <Globe className="h-3.5 w-3.5 shrink-0" />
               <span className="sm:hidden">Map</span>
               <span className="hidden sm:inline">Maps 3D</span>
             </button>
             <button
               type="button"
-              onClick={() => switchMode('interior')}
-              className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
-                viewMode === 'interior'
+              onClick={() => {
+                if (viewMode === 'map3d') {
+                  switchMode(lastInteriorSpace);
+                } else {
+                  setSpacesDrawerOpen((v) => !v);
+                }
+              }}
+              title={
+                viewMode === 'map3d'
+                  ? `Enter ${activeInteriorSpaceDef.name}`
+                  : 'Browse floors, apartments & viewing points'
+              }
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
+                viewMode !== 'map3d'
                   ? 'bg-amber-500 text-zinc-950'
                   : 'text-zinc-300 hover:text-white'
               }`}
             >
-              <DoorOpen className="h-3.5 w-3.5" />
-              <span className="sm:hidden">2 Bed</span>
-              <span className="hidden sm:inline">Two Bed</span>
+              {activeInteriorSpaceDef.id === 'lowergf' ? (
+                <Layers className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <DoorOpen className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="sm:hidden">{activeInteriorSpaceDef.shortName}</span>
+              <span className="hidden sm:inline">
+                Interiors · {activeInteriorSpaceDef.shortName}
+              </span>
             </button>
             <button
               type="button"
-              onClick={() => switchMode('lowergf')}
-              className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
-                viewMode === 'lowergf'
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'text-zinc-300 hover:text-white'
+              onClick={() => {
+                setInfoOpen(false);
+                setSpacesDrawerOpen((v) => !v);
+              }}
+              aria-expanded={spacesDrawerOpen}
+              aria-label="Browse all floors, spaces and viewing points"
+              title="Browse all floors, spaces & viewing points"
+              className={`flex items-center justify-center border-l border-zinc-800 px-1.5 py-1 transition ${
+                spacesDrawerOpen
+                  ? 'bg-amber-500/25 text-amber-200'
+                  : 'text-zinc-300 hover:bg-zinc-800 hover:text-white'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
-              <span className="sm:hidden">LGF</span>
-              <span className="hidden sm:inline">Lower GF</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${spacesDrawerOpen ? 'rotate-180' : ''}`}
+              />
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => setInfoOpen((v) => !v)}
+            onClick={() => {
+              setSpacesDrawerOpen(false);
+              setInfoOpen((v) => !v);
+            }}
             aria-label="Sources and floor plan"
             title="Sources, architecture notes & floor plan"
             className={`flex h-7 w-7 items-center justify-center border transition sm:h-8 sm:w-8 ${
@@ -1068,6 +1173,20 @@ export default function App() {
           </aside>
         )}
 
+        {/* Scalable Building Directory — Floors, Apartments & Room Viewing Points */}
+        {spacesDrawerOpen && (
+          <InternalSpacesDrawer
+            activeViewMode={viewMode}
+            activeIntPreset={intPreset}
+            activeLgfUnit={lgfUnit}
+            activeLgfPreset={lgfPreset}
+            onSelectTwoBedViewpoint={handleSelectTwoBedFromDrawer}
+            onSelectLgfViewpoint={handleSelectLgfFromDrawer}
+            onOpenPlan={handleOpenPlanFromDrawer}
+            onClose={() => setSpacesDrawerOpen(false)}
+          />
+        )}
+
         {/* Interactive 2D Floor Plan & Architect CAD Sheet Modal */}
         {viewMode === 'lowergf' && lgfPlanOpen && (
           <LowerGfPlanModal
@@ -1086,71 +1205,122 @@ export default function App() {
           }`}
         >
           {!dockOpen ? (
-            <div className="pointer-events-auto flex items-center gap-1 border border-zinc-800 bg-zinc-950/92 p-1 shadow-2xl">
-              <button
-                type="button"
-                onClick={() => setDockOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-900 hover:text-white"
-              >
-                <Compass className="h-3.5 w-3.5 text-amber-400" />
-                <span>Controls</span>
-                <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
-              </button>
+            <div className="pointer-events-auto flex items-center gap-1 border border-zinc-800 bg-zinc-950/95 p-1 shadow-2xl">
+              {viewMode !== 'map3d' && activeInteriorViewpoints.length > 0 && (
+                <div className="flex items-center border border-zinc-800 bg-zinc-900">
+                  <button
+                    type="button"
+                    onClick={() => stepInteriorViewpoint(-1)}
+                    aria-label="Previous viewing point"
+                    title="Previous viewing point"
+                    className="flex h-7 w-7 items-center justify-center text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDockOpen(true)}
+                    className="flex h-7 max-w-[140px] items-center gap-1.5 border-x border-zinc-800 px-2 text-[11px] font-medium text-zinc-100 hover:bg-zinc-800"
+                    title="Expand viewing points"
+                  >
+                    <span className="truncate">
+                      {activeViewpoint?.shortLabel ?? activeInteriorSpaceDef.shortName}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] text-amber-300 tabular-nums">
+                      {activeViewpointIdx + 1}/{activeInteriorViewpoints.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepInteriorViewpoint(1)}
+                    aria-label="Next viewing point"
+                    title="Next viewing point"
+                    className="flex h-7 w-7 items-center justify-center text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               {viewMode === 'map3d' ? (
-                <button
-                  type="button"
-                  onClick={() => setGuideOpen((o) => !o)}
-                  className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                    guideOpen || selectedLandmarkId
-                      ? isDrive
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                        : 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                      : 'border-cyan-500/50 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
-                  }`}
-                >
-                  {isDrive ? (
-                    <Car className="h-3.5 w-3.5" />
-                  ) : (
-                    <Footprints className="h-3.5 w-3.5" />
-                  )}
-                  <span>{guideOpen ? 'Hide Routes' : 'Student Routes'}</span>
-                </button>
-              ) : viewMode === 'lowergf' ? (
                 <>
                   <button
                     type="button"
-                    onClick={handleToggleLgfWalk}
-                    className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                      lgfWalkMode
-                        ? 'border-teal-400 bg-teal-600 text-white'
-                        : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
-                    }`}
+                    onClick={() => setDockOpen(true)}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-900 hover:text-white"
                   >
-                    <Footprints className="h-3.5 w-3.5" />
-                    <span>{lgfWalkMode ? 'Exit Walk' : 'Walk'}</span>
+                    <Compass className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Controls</span>
+                    <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setLgfPlanOpen(true)}
-                    className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-200 hover:text-white"
+                    onClick={() => setGuideOpen((o) => !o)}
+                    className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      guideOpen || selectedLandmarkId
+                        ? isDrive
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                        : 'border-cyan-500/50 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                    }`}
                   >
-                    <MapIcon className="h-3.5 w-3.5 text-amber-300" />
-                    <span>2D Plan</span>
+                    {isDrive ? (
+                      <Car className="h-3.5 w-3.5" />
+                    ) : (
+                      <Footprints className="h-3.5 w-3.5" />
+                    )}
+                    <span>{guideOpen ? 'Hide Routes' : 'Student Routes'}</span>
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleToggleWalk}
-                  className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                    walkMode
-                      ? 'border-teal-400 bg-teal-600 text-white'
-                      : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
-                  }`}
-                >
-                  <Footprints className="h-3.5 w-3.5" />
-                  <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSpacesDrawerOpen(true)}
+                    className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-zinc-700 hover:text-white"
+                    title="Browse all floors & spaces"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-amber-300" />
+                    <span className="hidden sm:inline">Spaces</span>
+                  </button>
+                  {viewMode === 'lowergf' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleToggleLgfWalk}
+                        className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                          lgfWalkMode
+                            ? 'border-teal-400 bg-teal-600 text-white'
+                            : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                        }`}
+                      >
+                        <Footprints className="h-3.5 w-3.5" />
+                        <span>{lgfWalkMode ? 'Exit Walk' : 'Walk'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLgfPlanOpen(true)}
+                        className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-200 hover:text-white"
+                      >
+                        <MapIcon className="h-3.5 w-3.5 text-amber-300" />
+                        <span>2D Plan</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleToggleWalk}
+                      className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        walkMode
+                          ? 'border-teal-400 bg-teal-600 text-white'
+                          : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                      }`}
+                    >
+                      <Footprints className="h-3.5 w-3.5" />
+                      <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
+                    </button>
+                  )}
+                </>
               )}
               {selectedLandmark && !routeCardOpen && viewMode === 'map3d' && (
                 <button
@@ -1165,33 +1335,64 @@ export default function App() {
               )}
             </div>
           ) : (
-            <div className="pointer-events-auto w-full max-w-5xl border border-zinc-800 bg-zinc-950/92 shadow-2xl">
-              {/* Collapse bar */}
-              <div className="flex items-center justify-between border-b border-zinc-800/80 px-3 py-1.5 text-[11px]">
-                <div className="flex min-w-0 items-center gap-3 text-zinc-400">
+            <div className="pointer-events-auto w-full max-w-5xl border border-zinc-800 bg-zinc-950/95 shadow-2xl">
+              {/* Collapse & Viewing Point Stepper Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-1.5 text-[11px]">
+                <div className="flex min-w-0 items-center gap-2 text-zinc-400">
                   <span className="flex items-center gap-1.5 truncate font-medium text-zinc-200">
                     <Compass className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                     <span className="truncate">
                       {viewMode === 'interior'
-                        ? walkMode
-                          ? 'Two Bed Apartment · Walk Mode'
-                          : 'Two Bed Apartment · Dollhouse Overview'
+                        ? `${activeInteriorSpaceDef.levelCode} · Two Bed Apartment`
                         : viewMode === 'lowergf'
-                          ? lgfWalkMode
-                            ? `Lower Ground Floor · Walk Mode (${LOWER_GF_PRESETS[lgfPreset]?.label})`
-                            : 'Lower Ground Floor · Units G.13, G.12 & G.11 (173.5 m²)'
+                          ? `${activeInteriorSpaceDef.levelCode} · Lower Ground Floor`
                           : selectedLandmark
                             ? `Bird's-Eye ${isDrive ? 'Drive' : 'Walk'} · ${selectedLandmark.name} (${activeDuration} min)`
                             : 'Google Maps 3D · Barclay House & Surroundings'}
                     </span>
                   </span>
+                  {viewMode !== 'map3d' && (
+                    <button
+                      type="button"
+                      onClick={() => setSpacesDrawerOpen(true)}
+                      className="hidden shrink-0 items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-amber-200 transition hover:border-amber-400/60 hover:text-white sm:flex"
+                    >
+                      <span>Switch Space</span>
+                      <ChevronDown className="h-3 w-3" />
+                    </button>
+                  )}
                   {viewMode === 'map3d' && (
                     <span className="hidden font-mono text-[10px] text-zinc-400 tabular-nums sm:inline">
                       H {camStats.heading}° · T {camStats.tilt}° · R {camStats.range}m
                     </span>
                   )}
                 </div>
+
                 <div className="flex shrink-0 items-center gap-2">
+                  {viewMode !== 'map3d' && activeInteriorViewpoints.length > 0 && (
+                    <div className="flex items-center border border-zinc-800 bg-zinc-900">
+                      <button
+                        type="button"
+                        onClick={() => stepInteriorViewpoint(-1)}
+                        aria-label="Previous viewing point"
+                        className="flex h-6 w-6 items-center justify-center text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="border-x border-zinc-800 px-2 font-mono text-[10px] text-zinc-200 tabular-nums">
+                        {activeViewpoint?.shortLabel} · {activeViewpointIdx + 1}/
+                        {activeInteriorViewpoints.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => stepInteriorViewpoint(1)}
+                        aria-label="Next viewing point"
+                        className="flex h-6 w-6 items-center justify-center text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {viewMode === 'map3d' && (
                     <button
                       type="button"
@@ -1208,7 +1409,7 @@ export default function App() {
                     onClick={() => setDockOpen(false)}
                     className="flex items-center gap-1 text-zinc-400 hover:text-white"
                   >
-                    <span>Minimize</span>
+                    <span className="hidden sm:inline">Minimize</span>
                     <ChevronDown className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -1216,7 +1417,7 @@ export default function App() {
 
               {/* Lower Ground Floor Unit Filter Strip */}
               {viewMode === 'lowergf' && (
-                <div className="flex items-center gap-1.5 overflow-x-auto border-b border-zinc-800/70 bg-zinc-900/50 px-3 py-1.5 no-scrollbar">
+                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-zinc-800/70 bg-zinc-900/50 px-3 py-1.5">
                   <button
                     type="button"
                     onClick={() => selectLgfUnit('all')}
@@ -1226,7 +1427,7 @@ export default function App() {
                         : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white'
                     }`}
                   >
-                    All Units (173.5 m²)
+                    All Units · 173.5 m²
                   </button>
                   {LOWER_GF_UNITS.map((u) => (
                     <button
@@ -1239,14 +1440,14 @@ export default function App() {
                           : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white'
                       }`}
                     >
-                      {u.label} · {u.occupancy} ({u.areaSqm.toFixed(1)}m²)
+                      {u.label} · {u.occupancy} · {u.areaSqm.toFixed(1)}m²
                     </button>
                   ))}
                 </div>
               )}
 
               <div className="flex flex-col gap-2 px-3 py-2 lg:flex-row lg:items-center lg:justify-between">
-                {/* Camera Presets */}
+                {/* Camera & Room Viewing Points */}
                 <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5">
                   {viewMode === 'map3d' ? (
                     (Object.keys(EXTERIOR_PRESETS) as ExteriorPresetKey[]).map((key) => (
@@ -1263,40 +1464,59 @@ export default function App() {
                         {EXTERIOR_PRESETS[key].label}
                       </button>
                     ))
-                  ) : viewMode === 'lowergf' ? (
-                    <>
-                      {visibleLgfPresets.map((key) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => selectLgfPreset(key)}
-                          className={`shrink-0 border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition sm:py-1 ${
-                            lgfPreset === key
-                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                              : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
-                          }`}
-                        >
-                          {LOWER_GF_PRESETS[key].shortLabel}
-                        </button>
-                      ))}
-                    </>
                   ) : (
-                    <>
-                      {(Object.keys(INTERIOR_PRESETS) as InteriorPresetKey[]).map((key) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => selectInteriorPreset(key)}
-                          className={`shrink-0 border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition sm:py-1 ${
-                            intPreset === key
-                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                              : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
-                          }`}
-                        >
-                          {INTERIOR_PRESETS[key].label}
-                        </button>
-                      ))}
-                    </>
+                    activeInteriorViewpoints.map((vp, idx) => {
+                      const active =
+                        vp.spaceId === 'interior'
+                          ? intPreset === vp.presetKey
+                          : lgfPreset === vp.presetKey;
+                      const isOrbit = vp.cameraMode === 'orbit';
+                      const prevVp = idx > 0 ? activeInteriorViewpoints[idx - 1] : null;
+                      const showDivider = prevVp && prevVp.cameraMode !== vp.cameraMode;
+                      return (
+                        <div key={vp.id} className="flex shrink-0 items-center gap-1.5">
+                          {showDivider && (
+                            <span
+                              aria-hidden="true"
+                              className="mx-0.5 h-5 w-px shrink-0 bg-zinc-800"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (vp.spaceId === 'interior') {
+                                selectInteriorPreset(vp.presetKey as InteriorPresetKey);
+                              } else {
+                                selectLgfPreset(vp.presetKey as LowerGfPresetKey);
+                              }
+                            }}
+                            className={`flex shrink-0 items-center gap-1.5 border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition sm:py-1 ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                            }`}
+                          >
+                            {isOrbit ? (
+                              <Compass
+                                className={`h-3 w-3 shrink-0 ${active ? 'text-amber-300' : 'text-zinc-400'}`}
+                              />
+                            ) : (
+                              <Footprints
+                                className={`h-3 w-3 shrink-0 ${active ? 'text-teal-300' : 'text-zinc-500'}`}
+                              />
+                            )}
+                            <span>{vp.shortLabel}</span>
+                            {vp.spaceId === 'lowergf' &&
+                              vp.cameraMode === 'walk' &&
+                              vp.elevationLabel && (
+                                <span className="hidden font-mono text-[10px] text-zinc-500 tabular-nums md:inline">
+                                  {vp.elevationLabel}
+                                </span>
+                              )}
+                          </button>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
 
