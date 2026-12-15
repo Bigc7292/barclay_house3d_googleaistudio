@@ -16,6 +16,8 @@ import {
   Globe,
   GraduationCap,
   Info,
+  Layers,
+  Map as MapIcon,
   MapPin,
   Moon,
   Pause,
@@ -34,7 +36,9 @@ import {
   type Map3DMotionVector,
   type Map3DNavCommand,
 } from './components/GoogleMap3DSurroundings';
+import { LowerGfPlanModal } from './components/LowerGfPlanModal';
 import { ThreeBarclayViewer } from './components/ThreeBarclayViewer';
+import { ThreeLowerGfViewer } from './components/ThreeLowerGfViewer';
 import {
   BARCLAY_ORIGIN,
   EXTERIOR_PRESETS,
@@ -49,8 +53,14 @@ import {
   type RouteTravelMode,
   type TimeOfDayKey,
 } from './data/barclayGeo';
+import {
+  LOWER_GF_PRESETS,
+  LOWER_GF_UNITS,
+  type LowerGfPresetKey,
+  type LowerGfUnitId,
+} from './data/lowerGfPlan';
 
-type AppViewMode = 'map3d' | 'interior';
+type AppViewMode = 'map3d' | 'interior' | 'lowergf';
 
 function detectMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -101,6 +111,14 @@ export default function App() {
   const [intPreset, setIntPreset] = useState<InteriorPresetKey>('interior');
   const [presetNonce, setPresetNonce] = useState(0);
   const [walkMode, setWalkMode] = useState(false);
+
+  // Lower Ground Floor (Howard & Seddon 12,982 / 4001 Rev A) state
+  const [lgfUnit, setLgfUnit] = useState<LowerGfUnitId>('all');
+  const [lgfPreset, setLgfPreset] = useState<LowerGfPresetKey>('lgf_all');
+  const [lgfPresetNonce, setLgfPresetNonce] = useState(0);
+  const [lgfWalkMode, setLgfWalkMode] = useState(false);
+  const [showWallTypes, setShowWallTypes] = useState(false);
+  const [lgfPlanOpen, setLgfPlanOpen] = useState(false);
 
   // Google Maps 3D state & Bird's-Eye Student Routes (Walk Mode / Drive Mode)
   const [mapStyleMode, setMapStyleMode] = useState<'hybrid' | 'satellite'>('hybrid');
@@ -277,6 +295,69 @@ export default function App() {
     }
   }, [walkMode, intPreset, selectInteriorPreset]);
 
+  const selectLgfPreset = useCallback((k: LowerGfPresetKey) => {
+    const preset = LOWER_GF_PRESETS[k];
+    const isOverview =
+      k === 'lgf_all' || k === 'g13_overview' || k === 'g12_overview' || k === 'g11_overview';
+    if (preset && preset.unit !== 'all') {
+      setLgfUnit(preset.unit);
+    }
+    setLgfPreset(k);
+    setLgfWalkMode(!isOverview);
+    setLgfPresetNonce((n) => n + 1);
+  }, []);
+
+  const selectLgfUnit = useCallback(
+    (unit: LowerGfUnitId) => {
+      setLgfUnit(unit);
+      const targetPreset: LowerGfPresetKey =
+        unit === 'all'
+          ? 'lgf_all'
+          : unit === 'g13'
+            ? 'g13_overview'
+            : unit === 'g12'
+              ? 'g12_overview'
+              : 'g11_overview';
+      setLgfPreset(targetPreset);
+      setLgfWalkMode(false);
+      setLgfPresetNonce((n) => n + 1);
+    },
+    []
+  );
+
+  const handleToggleLgfWalk = useCallback(() => {
+    if (!lgfWalkMode) {
+      const isOverview =
+        lgfPreset === 'lgf_all' ||
+        lgfPreset === 'g13_overview' ||
+        lgfPreset === 'g12_overview' ||
+        lgfPreset === 'g11_overview';
+      if (isOverview) {
+        const entryPreset: LowerGfPresetKey =
+          lgfUnit === 'g11' ? 'g11_lounge' : lgfUnit === 'g12' ? 'g12_lounge' : 'g13_lounge';
+        selectLgfPreset(entryPreset);
+      } else {
+        setLgfWalkMode(true);
+      }
+    } else {
+      selectLgfUnit(lgfUnit);
+    }
+  }, [lgfWalkMode, lgfPreset, lgfUnit, selectLgfPreset, selectLgfUnit]);
+
+  const visibleLgfPresets = useMemo(() => {
+    const allKeys = Object.keys(LOWER_GF_PRESETS) as LowerGfPresetKey[];
+    if (lgfUnit === 'all') {
+      return allKeys.filter(
+        (k) =>
+          k === 'lgf_all' ||
+          k === 'g13_overview' ||
+          k === 'g12_overview' ||
+          k === 'g11_overview'
+      );
+    }
+    return allKeys.filter((k) => LOWER_GF_PRESETS[k].unit === lgfUnit);
+  }, [lgfUnit]);
+
   const switchMode = useCallback((next: AppViewMode) => {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
@@ -285,6 +366,11 @@ export default function App() {
       setIntPreset('interior');
       setWalkMode(false);
       setPresetNonce((n) => n + 1);
+    } else if (next === 'lowergf') {
+      setLgfUnit('all');
+      setLgfPreset('lgf_all');
+      setLgfWalkMode(false);
+      setLgfPresetNonce((n) => n + 1);
     }
   }, []);
 
@@ -415,28 +501,41 @@ export default function App() {
             <button
               type="button"
               onClick={() => switchMode('map3d')}
-              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+              className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
                 viewMode === 'map3d'
                   ? 'bg-amber-500 text-zinc-950'
                   : 'text-zinc-300 hover:text-white'
               }`}
             >
               <Globe className="h-3.5 w-3.5" />
-              <span className="sm:hidden">3D Map</span>
-              <span className="hidden sm:inline">Google Maps 3D</span>
+              <span className="sm:hidden">Map</span>
+              <span className="hidden sm:inline">Maps 3D</span>
             </button>
             <button
               type="button"
               onClick={() => switchMode('interior')}
-              className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3 sm:text-xs ${
+              className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
                 viewMode === 'interior'
                   ? 'bg-amber-500 text-zinc-950'
                   : 'text-zinc-300 hover:text-white'
               }`}
             >
               <DoorOpen className="h-3.5 w-3.5" />
-              <span className="sm:hidden">Interior</span>
-              <span className="hidden sm:inline">Two Bed Interior</span>
+              <span className="sm:hidden">2 Bed</span>
+              <span className="hidden sm:inline">Two Bed</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('lowergf')}
+              className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-2.5 sm:text-xs ${
+                viewMode === 'lowergf'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span className="sm:hidden">LGF</span>
+              <span className="hidden sm:inline">Lower GF</span>
             </button>
           </div>
 
@@ -483,7 +582,7 @@ export default function App() {
             onBirdsEyeFlyPlayingChange={setBirdsEyeFlyPlaying}
             onEnterInterior={() => switchMode('interior')}
           />
-        ) : (
+        ) : viewMode === 'interior' ? (
           <ThreeBarclayViewer
             activePreset={intPreset}
             presetNonce={presetNonce}
@@ -492,6 +591,17 @@ export default function App() {
             isMobile={isMobile}
             onWalkModeChange={setWalkMode}
             onActivePresetChange={setIntPreset}
+          />
+        ) : (
+          <ThreeLowerGfViewer
+            activePreset={lgfPreset}
+            presetNonce={lgfPresetNonce}
+            walkMode={lgfWalkMode}
+            timeOfDay={timeOfDay}
+            showWallTypes={showWallTypes}
+            isMobile={isMobile}
+            onWalkModeChange={setLgfWalkMode}
+            onActivePresetChange={setLgfPreset}
           />
         )}
 
@@ -854,7 +964,9 @@ export default function App() {
               <h2 className="text-sm font-semibold text-white">
                 {viewMode === 'interior'
                   ? 'Two Bed Apartment — Barclay House'
-                  : 'Barclay House · Student Neighbourhood'}
+                  : viewMode === 'lowergf'
+                    ? 'Proposed Lower Ground Floor — 12,982 / 4001A'
+                    : 'Barclay House · Student Neighbourhood'}
               </h2>
               <button
                 type="button"
@@ -882,6 +994,46 @@ export default function App() {
                 <p className="font-mono text-[11px] text-zinc-400">
                   Origin: {BARCLAY_ORIGIN.lat}° N, {BARCLAY_ORIGIN.lng}° E · Street ODN 32.18 m.
                 </p>
+              </div>
+            ) : viewMode === 'lowergf' ? (
+              <div className="mt-3 space-y-2.5">
+                <p>
+                  <strong className="text-white">Proposed Lower Ground Floor:</strong> Modeled to
+                  scale from Howard &amp; Seddon Drawing <code className="font-mono">12,982 / 4001 Rev A</code>{' '}
+                  (05.11.2024, Scale 1:50 A1), featuring <code className="font-mono">LEVEL 0.000m</code>{' '}
+                  south corridor lobbies stepping down 4 risers to <code className="font-mono">LEVEL -0.700m</code>{' '}
+                  living spaces and <code className="font-mono">2.0m</code> acoustic screens.
+                </p>
+                <div className="divide-y divide-zinc-800/80 border border-zinc-800 bg-zinc-900/60 px-2.5 py-1 font-mono text-[11px] tabular-nums">
+                  {LOWER_GF_UNITS.map((u) => (
+                    <div key={u.id} className="flex items-center justify-between py-1">
+                      <span className="text-zinc-200">
+                        {u.label} · {u.occupancy}
+                      </span>
+                      <span className="text-amber-300">{u.areaSqm.toFixed(1)} m²</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="pt-1">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                    <span>2D Floor Plan (Click to Open Interactive Sheet)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInfoOpen(false);
+                      setLgfPlanOpen(true);
+                    }}
+                    className="block w-full border border-zinc-800 bg-white p-1 transition hover:border-amber-400"
+                  >
+                    <img
+                      src="/assets/aistudio/image_8341bce2.png"
+                      alt="Barclay House Proposed Lower Ground Floor Plan"
+                      referrerPolicy="no-referrer"
+                      className="w-full"
+                    />
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="mt-3 space-y-2.5">
@@ -914,6 +1066,17 @@ export default function App() {
               </div>
             )}
           </aside>
+        )}
+
+        {/* Interactive 2D Floor Plan & Architect CAD Sheet Modal */}
+        {viewMode === 'lowergf' && lgfPlanOpen && (
+          <LowerGfPlanModal
+            activePreset={lgfPreset}
+            showWallTypes={showWallTypes}
+            onToggleWallTypes={() => setShowWallTypes((v) => !v)}
+            onSelectRoom={(presetKey) => selectLgfPreset(presetKey)}
+            onClose={() => setLgfPlanOpen(false)}
+          />
         )}
 
         {/* Collapsible Bottom Architectural Control Dock — shrinks to a compact tab bar when retracted */}
@@ -952,6 +1115,29 @@ export default function App() {
                   )}
                   <span>{guideOpen ? 'Hide Routes' : 'Student Routes'}</span>
                 </button>
+              ) : viewMode === 'lowergf' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleToggleLgfWalk}
+                    className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      lgfWalkMode
+                        ? 'border-teal-400 bg-teal-600 text-white'
+                        : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                    }`}
+                  >
+                    <Footprints className="h-3.5 w-3.5" />
+                    <span>{lgfWalkMode ? 'Exit Walk' : 'Walk'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLgfPlanOpen(true)}
+                    className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-200 hover:text-white"
+                  >
+                    <MapIcon className="h-3.5 w-3.5 text-amber-300" />
+                    <span>2D Plan</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -990,9 +1176,13 @@ export default function App() {
                         ? walkMode
                           ? 'Two Bed Apartment · Walk Mode'
                           : 'Two Bed Apartment · Dollhouse Overview'
-                        : selectedLandmark
-                          ? `Bird's-Eye ${isDrive ? 'Drive' : 'Walk'} · ${selectedLandmark.name} (${activeDuration} min)`
-                          : 'Google Maps 3D · Barclay House & Surroundings'}
+                        : viewMode === 'lowergf'
+                          ? lgfWalkMode
+                            ? `Lower Ground Floor · Walk Mode (${LOWER_GF_PRESETS[lgfPreset]?.label})`
+                            : 'Lower Ground Floor · Units G.13, G.12 & G.11 (173.5 m²)'
+                          : selectedLandmark
+                            ? `Bird's-Eye ${isDrive ? 'Drive' : 'Walk'} · ${selectedLandmark.name} (${activeDuration} min)`
+                            : 'Google Maps 3D · Barclay House & Surroundings'}
                     </span>
                   </span>
                   {viewMode === 'map3d' && (
@@ -1024,6 +1214,37 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Lower Ground Floor Unit Filter Strip */}
+              {viewMode === 'lowergf' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto border-b border-zinc-800/70 bg-zinc-900/50 px-3 py-1.5 no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => selectLgfUnit('all')}
+                    className={`shrink-0 border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition ${
+                      lgfUnit === 'all'
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    All Units (173.5 m²)
+                  </button>
+                  {LOWER_GF_UNITS.map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => selectLgfUnit(u.id)}
+                      className={`shrink-0 border px-2 py-0.5 font-mono text-[11px] whitespace-nowrap tabular-nums transition ${
+                        lgfUnit === u.id
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {u.label} · {u.occupancy} ({u.areaSqm.toFixed(1)}m²)
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="flex flex-col gap-2 px-3 py-2 lg:flex-row lg:items-center lg:justify-between">
                 {/* Camera Presets */}
                 <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5">
@@ -1042,6 +1263,23 @@ export default function App() {
                         {EXTERIOR_PRESETS[key].label}
                       </button>
                     ))
+                  ) : viewMode === 'lowergf' ? (
+                    <>
+                      {visibleLgfPresets.map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => selectLgfPreset(key)}
+                          className={`shrink-0 border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition sm:py-1 ${
+                            lgfPreset === key
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                          }`}
+                        >
+                          {LOWER_GF_PRESETS[key].shortLabel}
+                        </button>
+                      ))}
+                    </>
                   ) : (
                     <>
                       {(Object.keys(INTERIOR_PRESETS) as InteriorPresetKey[]).map((key) => (
@@ -1103,6 +1341,47 @@ export default function App() {
                     >
                       <MapPin className="h-3.5 w-3.5" />
                       <span>Pin: {showBarclayPin ? 'On' : 'Off'}</span>
+                    </button>
+                  </div>
+                ) : viewMode === 'lowergf' ? (
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-2 lg:border-t-0 lg:pt-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleLgfWalk}
+                      className={`flex items-center gap-1.5 border px-3 py-1 text-xs font-semibold whitespace-nowrap transition ${
+                        lgfWalkMode
+                          ? 'border-teal-400 bg-teal-600 text-white'
+                          : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                      }`}
+                    >
+                      <Footprints className="h-3.5 w-3.5" />
+                      <span>{lgfWalkMode ? 'Exit Walk' : 'Walk'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowWallTypes((v) => !v)}
+                      className={`flex items-center gap-1 border px-2.5 py-1 text-xs whitespace-nowrap transition ${
+                        showWallTypes
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700'
+                      }`}
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      <span>Wall Types</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLgfPlanOpen(true)}
+                      className="border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs whitespace-nowrap text-zinc-200 hover:border-zinc-700"
+                    >
+                      2D Plan &amp; CAD
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('map3d')}
+                      className="border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs whitespace-nowrap text-zinc-300 hover:border-zinc-700 hover:text-white"
+                    >
+                      ← Maps 3D
                     </button>
                   </div>
                 ) : (

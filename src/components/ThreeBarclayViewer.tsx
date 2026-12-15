@@ -4,6 +4,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   APARTMENT_DOORS,
   INTERIOR_PRESETS,
@@ -144,6 +148,8 @@ export function ThreeBarclayViewer({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x18181b);
+    const fog = new THREE.FogExp2(0x18181b, 0.01);
+    scene.fog = fog;
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -167,6 +173,24 @@ export function ThreeBarclayViewer({
 
     const sunLight = new THREE.DirectionalLight(0xfff4e0, 1.5);
     scene.add(sunLight);
+
+    let composer: EffectComposer | null = null;
+    if (!isSoftwareGl) {
+      const initW = Math.max(1, host.clientWidth);
+      const initH = Math.max(1, host.clientHeight);
+      composer = new EffectComposer(renderer);
+      composer.setPixelRatio(dprMax);
+      composer.setSize(initW, initH);
+      composer.addPass(new RenderPass(scene, camera));
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(initW, initH),
+        0.18,
+        0.4,
+        0.9
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+    }
 
     const bakeTintUniform = { value: new THREE.Vector3(1.0, 1.0, 1.0) };
     const pointLights: THREE.PointLight[] = [];
@@ -279,40 +303,68 @@ export function ThreeBarclayViewer({
         }
 
         if (/window/i.test(mesh.name) && /glass/i.test(mesh.name)) {
-          mesh.material = new THREE.MeshStandardMaterial({
-            name: 'Window_glass',
-            color: 0xffffff,
-            transparent: true,
-            opacity: 0.14,
-            roughness: 0.06,
-            metalness: 0.05,
-            envMapIntensity: 0.9,
-            depthWrite: false,
-            side: THREE.DoubleSide,
-          });
+          mesh.material = isSoftwareGl
+            ? new THREE.MeshStandardMaterial({
+                name: 'Window_glass',
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.14,
+                roughness: 0.06,
+                metalness: 0.05,
+                envMapIntensity: 0.9,
+                depthWrite: false,
+                side: THREE.DoubleSide,
+              })
+            : new THREE.MeshPhysicalMaterial({
+                name: 'Window_glass',
+                color: 0xf4f9ff,
+                transparent: true,
+                opacity: 0.16,
+                roughness: 0.05,
+                metalness: 0.04,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.05,
+                envMapIntensity: 1.2,
+                depthWrite: false,
+                side: THREE.DoubleSide,
+              });
           return;
         }
 
         if (singleMat) {
           const mat = singleMat as THREE.MeshStandardMaterial;
           if (/velvet/i.test(matName)) {
-            mat.map = fabTex.d;
-            mat.normalMap = fabTex.n;
-            mat.roughnessMap = fabTex.r;
-            mat.color.set(0x1c2c4a);
-            mat.roughness = 1;
-            mat.metalness = 0;
-            mat.envMapIntensity = 0.2;
-            mat.needsUpdate = true;
+            mesh.material = new THREE.MeshPhysicalMaterial({
+              name: matName,
+              map: fabTex.d,
+              normalMap: fabTex.n,
+              roughnessMap: fabTex.r,
+              color: 0x1c2c4a,
+              roughness: 1,
+              metalness: 0,
+              sheen: 0.85,
+              sheenRoughness: 0.56,
+              sheenColor: new THREE.Color(0x4b6a96),
+              envMapIntensity: 0.28,
+            });
+            mat.dispose();
+            return;
           } else if (/boucle/i.test(matName)) {
-            mat.map = fabTex.d;
-            mat.normalMap = fabTex.n;
-            mat.roughnessMap = fabTex.r;
-            mat.color.set(0xe6d9c4);
-            mat.roughness = 1;
-            mat.metalness = 0;
-            mat.envMapIntensity = 0.2;
-            mat.needsUpdate = true;
+            mesh.material = new THREE.MeshPhysicalMaterial({
+              name: matName,
+              map: fabTex.d,
+              normalMap: fabTex.n,
+              roughnessMap: fabTex.r,
+              color: 0xe6d9c4,
+              roughness: 1,
+              metalness: 0,
+              sheen: 0.82,
+              sheenRoughness: 0.64,
+              sheenColor: new THREE.Color(0xf7efe4),
+              envMapIntensity: 0.28,
+            });
+            mat.dispose();
+            return;
           } else if (/oak|Floor_light/i.test(matName)) {
             mat.normalMap = oakTex.n;
             mat.roughnessMap = oakTex.r;
@@ -322,9 +374,9 @@ export function ThreeBarclayViewer({
             mat.needsUpdate = true;
           } else if (matName === 'TV_screen') {
             mat.color.set(0x101820);
-            mat.roughness = 0.16;
-            mat.metalness = 0;
-            mat.envMapIntensity = 1.1;
+            mat.roughness = 0.14;
+            mat.metalness = 0.05;
+            mat.envMapIntensity = 1.15;
           }
           const phys = mat as unknown as THREE.MeshPhysicalMaterial;
           if ('clearcoat' in phys && phys.clearcoat > 0) {
@@ -483,6 +535,7 @@ export function ThreeBarclayViewer({
 
       scene.environmentIntensity = tod.envIntensity;
       (scene.background as THREE.Color).setHex(tod.sceneBg);
+      fog.color.setHex(tod.sceneBg);
       renderer.toneMappingExposure = tod.exposure;
 
       bakeTintUniform.value.set(tod.bakeTint[0], tod.bakeTint[1], tod.bakeTint[2]);
@@ -793,6 +846,7 @@ export function ThreeBarclayViewer({
       const w = Math.max(1, host.clientWidth);
       const h = Math.max(1, host.clientHeight);
       renderer.setSize(w, h);
+      composer?.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       requestRender();
@@ -891,7 +945,11 @@ export function ThreeBarclayViewer({
         ceilMesh.visible = !(currentPreset === 'interior' || camera.position.y >= 2.95);
       }
 
-      renderer.render(scene, camera);
+      if (composer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
       if (keepLooping) scheduleFrame();
     };
 
@@ -926,6 +984,7 @@ export function ThreeBarclayViewer({
           mats.forEach((m) => m.dispose());
         }
       });
+      composer?.dispose();
       controls.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
