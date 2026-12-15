@@ -63,6 +63,12 @@ export function ThreeLowerGfViewer({
   };
   const timeOfDayRef = useRef<TimeOfDayKey>(timeOfDay);
   timeOfDayRef.current = timeOfDay;
+  const showWallTypesRef = useRef<boolean>(showWallTypes);
+  showWallTypesRef.current = showWallTypes;
+  const activePresetRef = useRef<LowerGfPresetKey>(activePreset);
+  activePresetRef.current = activePreset;
+  const walkModeRef = useRef<boolean>(walkMode);
+  walkModeRef.current = walkMode;
 
   const joyVectorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const sceneApiRef = useRef<{
@@ -79,96 +85,110 @@ export function ThreeLowerGfViewer({
     const host = containerRef.current;
     if (!host) return;
 
-    let hasWebGL = false;
-    try {
-      const testCanvas = document.createElement('canvas');
-      hasWebGL = !!(testCanvas.getContext('webgl2') || testCanvas.getContext('webgl'));
-    } catch {
-      hasWebGL = false;
-    }
-    if (!hasWebGL) {
-      setWebglError(
-        'This browser or device does not have WebGL enabled, so the Lower Ground Floor 3D view cannot run.'
-      );
-      return;
-    }
-
-    const isSoftwareGl = (() => {
-      try {
-        const c = document.createElement('canvas');
-        const gl = c.getContext('webgl2') || c.getContext('webgl');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return false;
-      }
-    })();
-
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: !isMobile && !isSoftwareGl,
-        powerPreference: 'high-performance',
-      });
-    } catch (e) {
-      setWebglError(
-        `Could not start WebGL renderer (${e instanceof Error ? e.message : 'unknown error'}).`
-      );
-      return;
-    }
-
+    setReady(false);
     let disposed = false;
-    let flying = false;
-    let fp = false;
-    let yaw = 0;
-    let pitch = 0;
-    let currentPreset: LowerGfPresetKey = activePreset;
-    let rafId = 0;
-    let swTimerId = 0;
-    let renderBusy = false;
-    let renderDirty = false;
+    let initRafId = 0;
+    let cleanupFn: (() => void) | null = null;
 
-    const dprMax = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
-    renderer.setPixelRatio(dprMax);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.84;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.domElement.style.display = 'block';
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.domElement.style.touchAction = 'none';
-    host.appendChild(renderer.domElement);
+    const initScene = async () => {
+      if (disposed) return;
 
-    const onContextLost = (e: Event) => {
-      e.preventDefault();
-      setWebglError('3D graphics context was interrupted. Switch tabs or reload to restore.');
-    };
-    const onContextRestored = () => {
-      setWebglError(null);
-    };
-    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
-    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+      let hasWebGL = false;
+      try {
+        const testCanvas = document.createElement('canvas');
+        hasWebGL = !!(testCanvas.getContext('webgl2') || testCanvas.getContext('webgl'));
+      } catch {
+        hasWebGL = false;
+      }
+      if (!hasWebGL) {
+        if (!disposed) {
+          setWebglError(
+            'This browser or device does not have WebGL enabled, so the Lower Ground Floor 3D view cannot run.'
+          );
+        }
+        return;
+      }
 
-    if (!isSoftwareGl) {
-      RectAreaLightUniformsLib.init();
-    }
+      const isSoftwareGl = (() => {
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2') || c.getContext('webgl');
+          if (!gl) return true;
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+          const gpu = String(gl.getParameter(param));
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+          return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+        } catch {
+          return false;
+        }
+      })();
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x18181b);
-    const fog = new THREE.FogExp2(0x18181b, 0.011);
-    scene.fog = fog;
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: !isMobile && !isSoftwareGl,
+          powerPreference: 'high-performance',
+        });
+      } catch (e) {
+        if (!disposed) {
+          setWebglError(
+            `Could not start WebGL renderer (${e instanceof Error ? e.message : 'unknown error'}).`
+          );
+        }
+        return;
+      }
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.28;
-    pmrem.dispose();
+      let flying = false;
+      let fp = false;
+      let yaw = 0;
+      let pitch = 0;
+      let currentPreset: LowerGfPresetKey = activePresetRef.current;
+      let rafId = 0;
+      let animFrameFly = 0;
+      let swTimerId = 0;
+      let renderBusy = false;
+      let renderDirty = false;
+      let cleaned = false;
+      let sceneReady = false;
+
+      const dprMax = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+      renderer.setPixelRatio(dprMax);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.84;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.domElement.style.display = 'block';
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.touchAction = 'none';
+      host.appendChild(renderer.domElement);
+
+      const onContextLost = (e: Event) => {
+        e.preventDefault();
+        setWebglError('3D graphics context was interrupted. Switch tabs or reload to restore.');
+      };
+      const onContextRestored = () => {
+        setWebglError(null);
+      };
+      renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+      if (!isSoftwareGl) {
+        RectAreaLightUniformsLib.init();
+      }
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x18181b);
+      const fog = new THREE.FogExp2(0x18181b, 0.011);
+      scene.fog = fog;
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envTarget.texture;
+      scene.environmentIntensity = 0.28;
+      pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.03, 180);
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -187,12 +207,12 @@ export function ThreeLowerGfViewer({
     sunLight.castShadow = !isSoftwareGl;
     const shadowRes = isMobile ? 1024 : 2048;
     sunLight.shadow.mapSize.set(shadowRes, shadowRes);
-    sunLight.shadow.camera.left = -13;
-    sunLight.shadow.camera.right = 13;
-    sunLight.shadow.camera.top = 9;
-    sunLight.shadow.camera.bottom = -9;
+    sunLight.shadow.camera.left = -16;
+    sunLight.shadow.camera.right = 16;
+    sunLight.shadow.camera.top = 11;
+    sunLight.shadow.camera.bottom = -11;
     sunLight.shadow.camera.near = 1;
-    sunLight.shadow.camera.far = 48;
+    sunLight.shadow.camera.far = 54;
     sunLight.shadow.bias = -0.00045;
     sunLight.shadow.normalBias = 0.018;
     sunLight.shadow.radius = 2.8;
@@ -207,9 +227,10 @@ export function ThreeLowerGfViewer({
       isMobile,
       isSoftwareGl,
       maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+      onTextureLoad: () => requestRender(),
     });
     scene.add(resources.root);
-    resources.setWallTypeOverlay(showWallTypes);
+    resources.setWallTypeOverlay(showWallTypesRef.current);
 
     let composer: EffectComposer | null = null;
     if (!isSoftwareGl) {
@@ -227,7 +248,6 @@ export function ThreeLowerGfViewer({
       );
       composer.addPass(bloomPass);
       composer.addPass(new OutputPass());
-      renderer.compile(scene, camera);
     }
 
     const afterDraw = (cb: () => void) => {
@@ -341,7 +361,7 @@ export function ThreeLowerGfViewer({
     };
 
     const requestRender = () => {
-      if (disposed) return;
+      if (disposed || !sceneReady) return;
       if (renderBusy) {
         renderDirty = true;
         return;
@@ -381,6 +401,9 @@ export function ThreeLowerGfViewer({
         rectColor: number;
         point: number;
         emissive: number;
+        extLight: number;
+        streetEmissive: number;
+        streetPool: number;
         backdropScale: number;
       }
     > = {
@@ -394,6 +417,9 @@ export function ThreeLowerGfViewer({
         rectColor: 0xe3efff,
         point: 0.6,
         emissive: 0.55,
+        extLight: 0.0,
+        streetEmissive: 0.0,
+        streetPool: 0.0,
         backdropScale: 0.78,
       },
       morning: {
@@ -406,6 +432,9 @@ export function ThreeLowerGfViewer({
         rectColor: 0xffe9cf,
         point: 1.4,
         emissive: 0.85,
+        extLight: 0.0,
+        streetEmissive: 0.0,
+        streetPool: 0.0,
         backdropScale: 0.75,
       },
       golden: {
@@ -418,19 +447,25 @@ export function ThreeLowerGfViewer({
         rectColor: 0xffcf99,
         point: 3.0,
         emissive: 1.35,
-        backdropScale: 0.78,
+        extLight: 4.6,
+        streetEmissive: 1.85,
+        streetPool: 0.22,
+        backdropScale: 0.74,
       },
       night: {
-        exposure: 0.78,
-        sun: 0.18,
-        hemi: 0.16,
-        fill: 0.08,
-        env: 0.14,
-        rect: 0.15,
+        exposure: 0.84,
+        sun: 0.34,
+        hemi: 0.22,
+        fill: 0.1,
+        env: 0.15,
+        rect: 0.22,
         rectColor: 0x5c7ca8,
-        point: 5.2,
-        emissive: 2.0,
-        backdropScale: 0.75,
+        point: 6.0,
+        emissive: 2.25,
+        extLight: 13.0,
+        streetEmissive: 3.6,
+        streetPool: 0.45,
+        backdropScale: 0.44,
       },
     };
 
@@ -469,10 +504,23 @@ export function ThreeLowerGfViewer({
         em.emissiveIntensity = profile.emissive;
       }
 
+      for (const sm of resources.streetLampMaterials) {
+        sm.emissiveIntensity = profile.streetEmissive;
+      }
+
+      for (const sp of resources.streetPoolMaterials) {
+        sp.opacity = profile.streetPool;
+      }
+
       for (const pl of resources.pointLights) {
         pl.color.setHex(tod.pointColor);
         pl.intensity = profile.point;
       }
+
+      for (const el of resources.exteriorLights) {
+        el.intensity = profile.extLight;
+      }
+
       for (const bd of resources.backdropMaterials) {
         bd.color.setHex(tod.backdropTint).multiplyScalar(profile.backdropScale);
       }
@@ -480,7 +528,6 @@ export function ThreeLowerGfViewer({
     };
 
     const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-    let animFrameFly = 0;
 
     const flyTo = (
       v: { p: readonly [number, number, number]; t: readonly [number, number, number]; f: number },
@@ -649,7 +696,7 @@ export function ThreeLowerGfViewer({
       for (const relH of [0.45, 1.15]) {
         rayOrigin.set(camera.position.x, floorY + relH, camera.position.z);
         colRay.set(rayOrigin, rayDir);
-        colRay.far = len + 0.28;
+        colRay.far = len + 0.21;
         const hits = colRay.intersectObjects(targets, false);
         if (hits.length > 0) return true;
       }
@@ -755,7 +802,8 @@ export function ThreeLowerGfViewer({
     ro.observe(host);
     resize();
 
-    const initCam = LOWER_GF_PRESETS[activePreset] || LOWER_GF_PRESETS.lgf_all;
+    const initPreset = activePresetRef.current;
+    const initCam = LOWER_GF_PRESETS[initPreset] || LOWER_GF_PRESETS.lgf_all;
     camera.position.fromArray(initCam.p);
     controls.target.fromArray(initCam.t);
     camera.fov = initCam.f;
@@ -763,21 +811,19 @@ export function ThreeLowerGfViewer({
     controls.update();
 
     const isInitOverview =
-      activePreset === 'lgf_all' ||
-      activePreset === 'g13_overview' ||
-      activePreset === 'g12_overview' ||
-      activePreset === 'g11_overview';
-    if (walkMode || !isInitOverview) {
-      if (isInitOverview && walkMode) {
+      initPreset === 'lgf_all' ||
+      initPreset === 'g13_overview' ||
+      initPreset === 'g12_overview' ||
+      initPreset === 'g11_overview';
+    if (walkModeRef.current || !isInitOverview) {
+      if (isInitOverview && walkModeRef.current) {
         setWalkModeImperative(true);
       } else if (!isInitOverview) {
         enterFP(true);
       }
     }
 
-    applyTimeOfDay(timeOfDay);
-    setReady(true);
-    requestRender();
+    applyTimeOfDay(timeOfDayRef.current);
 
     sceneApiRef.current = {
       applyPreset,
@@ -801,8 +847,9 @@ export function ThreeLowerGfViewer({
       },
     };
 
-    return () => {
-      disposed = true;
+    const cleanupScene = () => {
+      if (cleaned) return;
+      cleaned = true;
       cancelAnimationFrame(animFrameFly);
       if (rafId) cancelAnimationFrame(rafId);
       if (swTimerId) clearTimeout(swTimerId);
@@ -827,6 +874,45 @@ export function ThreeLowerGfViewer({
         host.removeChild(renderer.domElement);
       }
       sceneApiRef.current = null;
+    };
+    cleanupFn = cleanupScene;
+
+    if (!isSoftwareGl && typeof renderer.compileAsync === 'function') {
+      try {
+        await renderer.compileAsync(scene, camera);
+      } catch {
+        if (!disposed) renderer.compile(scene, camera);
+      }
+    } else if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    if (disposed) {
+      cleanupScene();
+      return;
+    }
+
+    resources.setWallTypeOverlay(showWallTypesRef.current);
+    applyTimeOfDay(timeOfDayRef.current);
+    sceneReady = true;
+    setReady(true);
+    requestRender();
+    };
+
+    initRafId = requestAnimationFrame(() => {
+      initScene().catch((err) => {
+        if (!disposed) {
+          setWebglError(
+            `Could not initialize Lower Ground Floor 3D scene (${err instanceof Error ? err.message : 'unknown error'}).`
+          );
+        }
+      });
+    });
+
+    return () => {
+      disposed = true;
+      if (initRafId) cancelAnimationFrame(initRafId);
+      cleanupFn?.();
     };
   }, [isMobile]);
 

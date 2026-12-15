@@ -184,7 +184,7 @@ export const LOWER_GF_PRESETS: Record<LowerGfPresetKey, LowerGfPreset> = {
     unit: 'g13',
     label: 'G.13 Bedroom 2',
     shortLabel: 'Bedroom 2',
-    p: [-3.4, 0.85, 0.35],
+    p: [-3.4, 0.85, 0.05],
     t: [-2.7, 0.2, -2.0],
     f: 72,
     floorLevel: '-0.700',
@@ -399,8 +399,8 @@ export const LOWER_GF_ROOMS: ReadonlyArray<RoomPolygonSpec> = [
     name: 'Entry Lobby',
     level: '0.000',
     polygonXZ: [
-      [-4.25, 2.35],
-      [-2.75, 2.35],
+      [-4.25, 2.5],
+      [-2.75, 2.5],
       [-2.75, 4.8],
       [-4.25, 4.8],
     ],
@@ -413,7 +413,7 @@ export const LOWER_GF_ROOMS: ReadonlyArray<RoomPolygonSpec> = [
     polygonXZ: [
       [-10.2, northFacadeZ(-10.2)],
       [-4.75, northFacadeZ(-4.75)],
-      [-4.05, 0.95],
+      [-4.12, 0.55],
       [-4.25, 1.85],
       [-10.2, 1.85],
     ],
@@ -426,8 +426,8 @@ export const LOWER_GF_ROOMS: ReadonlyArray<RoomPolygonSpec> = [
     polygonXZ: [
       [-4.75, northFacadeZ(-4.75)],
       [-2.2, northFacadeZ(-2.2)],
-      [p1UpperX(0.95), 0.95],
-      [-4.05, 0.95],
+      [p1UpperX(0.55), 0.55],
+      [-4.12, 0.55],
     ],
   },
 
@@ -742,14 +742,14 @@ export const LOWER_GF_WALLS: ReadonlyArray<LowerGfWallSegment> = [
     baseY: 0.0,
     topY: WALL_TOP_Y,
     openings: [
-      { t0: 0.16, t1: 0.36, bottomY: 0.0, topY: 2.1, kind: 'door' },
-      { t0: 0.56, t1: 0.76, bottomY: 0.0, topY: 2.1, kind: 'door' },
+      { t0: 0.36, t1: 0.54, bottomY: 0.0, topY: 2.1, kind: 'door' },
+      { t0: 0.62, t1: 0.82, bottomY: 0.0, topY: 2.1, kind: 'door' },
     ],
   },
   {
     id: 'g13_st_mid',
-    start: [-2.75, 2.95],
-    end: [-1.5, 2.95],
+    start: [-2.75, 3.35],
+    end: [-1.5, 3.35],
     wallType: 'type1',
     baseY: 0.0,
     topY: WALL_TOP_Y,
@@ -757,19 +757,19 @@ export const LOWER_GF_WALLS: ReadonlyArray<LowerGfWallSegment> = [
   {
     id: 'g13_bed2_west',
     start: [-4.75, northFacadeZ(-4.75)],
-    end: [-4.05, 0.95],
+    end: [-4.12, 0.55],
     wallType: 'type1',
     baseY: -0.7,
     topY: WALL_TOP_Y,
   },
   {
     id: 'g13_bed2_south',
-    start: [-4.05, 0.95],
-    end: [p1UpperX(0.95), 0.95],
+    start: [-4.12, 0.55],
+    end: [p1UpperX(0.55), 0.55],
     wallType: 'type1',
     baseY: -0.7,
     topY: WALL_TOP_Y,
-    openings: [{ t0: 0.04, t1: 0.39, bottomY: -0.7, topY: 1.45, kind: 'door' }],
+    openings: [{ t0: 0.05, t1: 0.4, bottomY: -0.7, topY: 1.45, kind: 'door' }],
   },
 
   // ─── UNIT G.12 INTERNAL PARTITIONS (Type 1) & 2.0M SCREENS (Type 3) ───
@@ -923,7 +923,7 @@ export interface StairFlightSpec {
 }
 
 export const LOWER_GF_STAIRS: ReadonlyArray<StairFlightSpec> = [
-  { id: 'stair_g13', x0: -4.18, x1: -2.95, zStartZero: 2.35, zEndMinus: 1.35, steps: 4 },
+  { id: 'stair_g13', x0: -4.16, x1: -2.92, zStartZero: 2.5, zEndMinus: 1.5, steps: 4 },
   { id: 'stair_g12', x0: 0.62, x1: 2.08, zStartZero: 2.65, zEndMinus: 1.65, steps: 4 },
   { id: 'stair_g11', x0: 7.05, x1: 8.45, zStartZero: 2.9, zEndMinus: 1.9, steps: 4 },
 ];
@@ -941,7 +941,7 @@ function pointInPolygonXZ(px: number, pz: number, poly: ReadonlyArray<readonly [
 
 export function lowerGfFloorYAt(x: number, z: number): number {
   for (const st of LOWER_GF_STAIRS) {
-    if (x >= st.x0 - 0.1 && x <= st.x1 + 0.1) {
+    if (x >= st.x0 - 0.02 && x <= st.x1 + 0.02) {
       const zMin = Math.min(st.zStartZero, st.zEndMinus);
       const zMax = Math.max(st.zStartZero, st.zEndMinus);
       if (z >= zMin && z <= zMax) {
@@ -1005,7 +1005,7 @@ export const LOWER_GF_DOORS: ReadonlyArray<LowerGfDoorDef> = [
   {
     id: 'g13_bed2',
     label: 'G.13 Bedroom 2',
-    hinge: [-3.82, -0.7, 0.95],
+    hinge: [-3.9, -0.7, 0.55],
     width: 0.86,
     height: 2.1,
     closedRotY: 0,
@@ -1234,14 +1234,14 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     roomId: 'g13_living',
     kind: 'kitchen_counter',
     wallStart: [-4.75, northFacadeZ(-4.75)],
-    wallEnd: [-4.05, 0.95],
+    wallEnd: [-4.12, 0.55],
     wallThicknessM: 0.132,
     side: -1,
-    alongM: 2.15,
+    alongM: 2.02,
     halfDepthM: 0.33,
     clearanceM: 0.18,
     floorY: -0.7,
-    lengthM: 2.4,
+    lengthM: 2.35,
     variant: 'full',
     collidable: true,
   }),
@@ -1334,11 +1334,11 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     id: 'g13_wardrobe2',
     roomId: 'g13_bed2',
     kind: 'wardrobe',
-    wallStart: [-4.05, 0.95],
-    wallEnd: [p1UpperX(0.95), 0.95],
+    wallStart: [-4.12, 0.55],
+    wallEnd: [p1UpperX(0.55), 0.55],
     wallThicknessM: 0.132,
     side: 1,
-    alongM: 1.62,
+    alongM: 1.68,
     halfDepthM: 0.32,
     clearanceM: 0.18,
     floorY: -0.7,
@@ -1671,7 +1671,7 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     id: 'g11_dining',
     roomId: 'g11_living',
     kind: 'dining_set',
-    position: [5.75, -0.7, -0.25],
+    position: [5.75, -0.7, -0.45],
     rotY: 0,
     collidable: true,
   },

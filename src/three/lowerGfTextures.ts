@@ -450,3 +450,167 @@ export function createCanalNormalTexture(): THREE.DataTexture {
   tex.needsUpdate = true;
   return tex;
 }
+
+export function createPlasterNormalTexture(): THREE.DataTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const n1 = Math.sin(x * 0.37 + y * 0.23) * Math.cos(x * 0.19 - y * 0.41);
+      const n2 = Math.sin(x * 0.83 - y * 0.67) * 0.45;
+      const dx = (n1 + n2) * 0.12;
+      const dy = (Math.cos(x * 0.29 + y * 0.53) * 0.6 + n2) * 0.12;
+      const nz = Math.sqrt(Math.max(0.1, 1 - dx * dx - dy * dy));
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round((dx * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round((dy * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createProceduralRugTexture(maxAnisotropy: number, isMobile: boolean): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#d4cab8';
+  ctx.fillRect(0, 0, size, size);
+
+  // Fast woven bouclé tile pattern (avoids >10k fillRect calls per mount)
+  const patCanvas = document.createElement('canvas');
+  patCanvas.width = 24;
+  patCanvas.height = 16;
+  const pctx = patCanvas.getContext('2d')!;
+  for (let py = 0; py < 16; py += 4) {
+    for (let px = 0; px < 24; px += 6) {
+      const j = ((px * 13 + py * 29) % 18) - 9;
+      pctx.fillStyle = `rgb(${210 + j}, ${199 + j}, ${181 + j})`;
+      pctx.fillRect(px, py, 5, 3);
+    }
+  }
+  const pat = ctx.createPattern(patCanvas, 'repeat');
+  if (pat) {
+    ctx.fillStyle = pat;
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  // Subtle architectural geometric Berber border lines
+  ctx.strokeStyle = 'rgba(104, 92, 76, 0.28)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(24, 24, size - 48, size - 48);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(104, 92, 76, 0.18)';
+  for (let i = 1; i <= 3; i++) {
+    const y = (size / 4) * i;
+    ctx.beginPath();
+    ctx.moveTo(24, y);
+    ctx.lineTo(size - 24, y);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = isMobile ? 1 : Math.min(8, maxAnisotropy);
+  return tex;
+}
+
+export function createProceduralCurtainTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#e7e0d3';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let x = 0; x < size; x += 2) {
+    const alpha = 0.05 + ((x * 19) % 7) * 0.015;
+    ctx.fillStyle = `rgba(145, 134, 118, ${alpha})`;
+    ctx.fillRect(x, 0, 1, size);
+  }
+  for (let y = 0; y < size; y += 3) {
+    ctx.fillStyle = 'rgba(255, 252, 245, 0.14)';
+    ctx.fillRect(0, y, size, 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 3);
+  return tex;
+}
+
+export function createProceduralBrickCobbleTexture(
+  maxAnisotropy: number,
+  isMobile: boolean
+): { brick: THREE.CanvasTexture; cobble: THREE.CanvasTexture } {
+  const bSize = 512;
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = bSize;
+  bCanvas.height = bSize;
+  const bctx = bCanvas.getContext('2d')!;
+
+  // Warm Manchester Victorian red/brown brick with mortar lines
+  bctx.fillStyle = '#5a4e46';
+  bctx.fillRect(0, 0, bSize, bSize);
+  const rows = 16;
+  const cols = 8;
+  const rh = bSize / rows;
+  const cw = bSize / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const offset = r % 2 === 1 ? cw * 0.5 : 0;
+    for (let c = -1; c <= cols; c++) {
+      const tone = ((r * 31 + (c + 2) * 47) % 28) - 14;
+      const cr = 114 + tone;
+      const cg = 66 + Math.round(tone * 0.6);
+      const cb = 54 + Math.round(tone * 0.5);
+      bctx.fillStyle = `rgb(${cr}, ${cg}, ${cb})`;
+      bctx.fillRect(c * cw + offset + 2, r * rh + 2, cw - 4, rh - 4);
+    }
+  }
+  const brick = new THREE.CanvasTexture(bCanvas);
+  brick.colorSpace = THREE.SRGBColorSpace;
+  brick.wrapS = brick.wrapT = THREE.RepeatWrapping;
+  brick.anisotropy = isMobile ? 1 : Math.min(8, maxAnisotropy);
+  brick.repeat.set(3.5, 1.8);
+
+  // Dark Yorkstone / granite cobble towpath texture
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = bSize;
+  cCanvas.height = bSize;
+  const cctx = cCanvas.getContext('2d')!;
+  cctx.fillStyle = '#2c2f34';
+  cctx.fillRect(0, 0, bSize, bSize);
+  const cRows = 12;
+  const cCols = 10;
+  const crh = bSize / cRows;
+  const ccw = bSize / cCols;
+  for (let r = 0; r < cRows; r++) {
+    const off = r % 2 === 1 ? ccw * 0.5 : 0;
+    for (let c = -1; c <= cCols; c++) {
+      const shade = ((r * 19 + (c + 3) * 37) % 18) - 9;
+      cctx.fillStyle = `rgb(${68 + shade}, ${71 + shade}, ${76 + shade})`;
+      cctx.fillRect(c * ccw + off + 2.5, r * crh + 2.5, ccw - 5, crh - 5);
+    }
+  }
+  const cobble = new THREE.CanvasTexture(cCanvas);
+  cobble.colorSpace = THREE.SRGBColorSpace;
+  cobble.wrapS = cobble.wrapT = THREE.RepeatWrapping;
+  cobble.anisotropy = isMobile ? 1 : Math.min(8, maxAnisotropy);
+  cobble.repeat.set(6, 2);
+
+  return { brick, cobble };
+}

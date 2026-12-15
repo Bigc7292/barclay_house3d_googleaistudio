@@ -11,6 +11,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   APARTMENT_DOORS,
   INTERIOR_PRESETS,
+  LAMP_POSITIONS,
   TIME_OF_DAY_PRESETS,
   sunPos,
   type InteriorPresetKey,
@@ -194,6 +195,26 @@ export function ThreeBarclayViewer({
 
     const bakeTintUniform = { value: new THREE.Vector3(1.0, 1.0, 1.0) };
     const pointLights: THREE.PointLight[] = [];
+    const streetLights: THREE.PointLight[] = [];
+    const streetLampGlobeMat = new THREE.MeshStandardMaterial({
+      color: 0xffebb8,
+      emissive: 0xffb348,
+      emissiveIntensity: 0,
+      roughness: 0.25,
+    });
+    const streetLampGlobeGeo = new THREE.SphereGeometry(0.18, 12, 10);
+    for (const [lx, ly, lz] of LAMP_POSITIONS) {
+      const globe = new THREE.Mesh(streetLampGlobeGeo, streetLampGlobeMat);
+      globe.name = 'ExteriorStreetLamp';
+      globe.position.set(lx, ly, lz);
+      scene.add(globe);
+
+      const sl = new THREE.PointLight(0xffaa44, 0, 22, 1.45);
+      sl.position.set(lx, ly - 0.15, lz);
+      sl.castShadow = false;
+      scene.add(sl);
+      streetLights.push(sl);
+    }
     const backdropMaterials: THREE.MeshBasicMaterial[] = [];
     const artMaterials: THREE.MeshBasicMaterial[] = [];
 
@@ -542,6 +563,12 @@ export function ThreeBarclayViewer({
       for (const pl of pointLights) {
         pl.color.setHex(tod.pointColor);
         pl.intensity = tod.pointIntensity;
+      }
+      const extLightIntensity = todKey === 'night' ? 18.0 : todKey === 'golden' ? 6.5 : 0;
+      const extEmissive = todKey === 'night' ? 3.8 : todKey === 'golden' ? 1.8 : 0;
+      streetLampGlobeMat.emissiveIntensity = extEmissive;
+      for (const sl of streetLights) {
+        sl.intensity = extLightIntensity;
       }
       for (const bd of backdropMaterials) {
         bd.color.setHex(tod.backdropTint);
