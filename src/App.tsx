@@ -22,6 +22,7 @@ import {
   Moon,
   Pause,
   Play,
+  Ruler,
   ShoppingBasket,
   Sun,
   Sunrise,
@@ -125,6 +126,7 @@ export default function App() {
   const [lgfPreset, setLgfPreset] = useState<LowerGfPresetKey>('lgf_all');
   const [lgfPresetNonce, setLgfPresetNonce] = useState(0);
   const [lgfWalkMode, setLgfWalkMode] = useState(false);
+  const [measureMode, setMeasureMode] = useState(false);
   const [showWallTypes, setShowWallTypes] = useState(false);
   const [lgfPlanOpen, setLgfPlanOpen] = useState(false);
 
@@ -394,6 +396,7 @@ export default function App() {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
     setSpacesDrawerOpen(false);
+    setMeasureMode(false);
     setViewMode(next);
     if (next === 'interior') {
       setLastInteriorSpace('interior');
@@ -412,6 +415,7 @@ export default function App() {
   const handleSelectTwoBedFromDrawer = useCallback((presetKey: InteriorPresetKey) => {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
+    setMeasureMode(false);
     setViewMode('interior');
     setLastInteriorSpace('interior');
     setIntPreset(presetKey);
@@ -423,6 +427,7 @@ export default function App() {
     (presetKey: LowerGfPresetKey, unitId?: LowerGfUnitId) => {
       setOrbitActive(false);
       setBirdsEyeFlyPlaying(false);
+      setMeasureMode(false);
       setViewMode('lowergf');
       setLastInteriorSpace('lowergf');
       const preset = LOWER_GF_PRESETS[presetKey];
@@ -444,6 +449,7 @@ export default function App() {
   const handleOpenPlanFromDrawer = useCallback((spaceId: InteriorSpaceId) => {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
+    setMeasureMode(false);
     setViewMode(spaceId);
     setLastInteriorSpace(spaceId);
     if (spaceId === 'lowergf') {
@@ -692,9 +698,11 @@ export default function App() {
             activePreset={intPreset}
             presetNonce={presetNonce}
             walkMode={walkMode}
+            measureMode={measureMode}
             timeOfDay={timeOfDay}
             isMobile={isMobile}
             onWalkModeChange={setWalkMode}
+            onMeasureModeChange={setMeasureMode}
             onActivePresetChange={setIntPreset}
           />
         ) : (
@@ -702,10 +710,12 @@ export default function App() {
             activePreset={lgfPreset}
             presetNonce={lgfPresetNonce}
             walkMode={lgfWalkMode}
+            measureMode={measureMode}
             timeOfDay={timeOfDay}
             showWallTypes={showWallTypes}
             isMobile={isMobile}
             onWalkModeChange={setLgfWalkMode}
+            onMeasureModeChange={setMeasureMode}
             onActivePresetChange={setLgfPreset}
           />
         )}
@@ -1288,7 +1298,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleToggleLgfWalk}
-                        className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition ${
                           lgfWalkMode
                             ? 'border-teal-400 bg-teal-600 text-white'
                             : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
@@ -1299,26 +1309,56 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => setMeasureMode((m) => !m)}
+                        aria-pressed={measureMode}
+                        title="Measure point-to-point distance & ceiling height (M)"
+                        className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
+                          measureMode
+                            ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        <Ruler className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Measure</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setLgfPlanOpen(true)}
-                        className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-200 hover:text-white"
+                        className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] whitespace-nowrap text-zinc-200 hover:text-white"
                       >
                         <MapIcon className="h-3.5 w-3.5 text-amber-300" />
                         <span>2D Plan</span>
                       </button>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={handleToggleWalk}
-                      className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                        walkMode
-                          ? 'border-teal-400 bg-teal-600 text-white'
-                          : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
-                      }`}
-                    >
-                      <Footprints className="h-3.5 w-3.5" />
-                      <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleToggleWalk}
+                        className={`flex items-center gap-1.5 border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition ${
+                          walkMode
+                            ? 'border-teal-400 bg-teal-600 text-white'
+                            : 'border-teal-500/60 bg-teal-600/20 text-teal-200 hover:bg-teal-600/35'
+                        }`}
+                      >
+                        <Footprints className="h-3.5 w-3.5" />
+                        <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMeasureMode((m) => !m)}
+                        aria-pressed={measureMode}
+                        title="Measure point-to-point distance & ceiling height (M)"
+                        className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
+                          measureMode
+                            ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        <Ruler className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Measure</span>
+                      </button>
+                    </>
                   )}
                 </>
               )}
@@ -1579,6 +1619,20 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setMeasureMode((m) => !m)}
+                      aria-pressed={measureMode}
+                      title="Measure point-to-point distance & ceiling height (M)"
+                      className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                        measureMode
+                          ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                      }`}
+                    >
+                      <Ruler className="h-3.5 w-3.5" />
+                      <span>Measure</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowWallTypes((v) => !v)}
                       className={`flex items-center gap-1 border px-2.5 py-1 text-xs whitespace-nowrap transition ${
                         showWallTypes
@@ -1617,6 +1671,20 @@ export default function App() {
                     >
                       <Footprints className="h-3.5 w-3.5" />
                       <span>{walkMode ? 'Exit Walk' : 'Walk'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMeasureMode((m) => !m)}
+                      aria-pressed={measureMode}
+                      title="Measure point-to-point distance & ceiling height (M)"
+                      className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                        measureMode
+                          ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                      }`}
+                    >
+                      <Ruler className="h-3.5 w-3.5" />
+                      <span>Measure</span>
                     </button>
                     <button
                       type="button"

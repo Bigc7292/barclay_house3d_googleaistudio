@@ -13,14 +13,23 @@ import {
   type InteriorPresetKey,
   type TimeOfDayKey,
 } from '../data/barclayGeo';
+import {
+  MeasureTool3D,
+  type MeasureLockMode,
+  type MeasureSnapshot,
+  type MeasureUnit,
+} from '../three/measureTool';
+import { MeasureHudOverlay } from './MeasureHudOverlay';
 
 interface ThreeBarclayViewerProps {
   activePreset: InteriorPresetKey;
   presetNonce: number;
   walkMode: boolean;
+  measureMode: boolean;
   timeOfDay: TimeOfDayKey;
   isMobile: boolean;
   onWalkModeChange: (walk: boolean) => void;
+  onMeasureModeChange: (measure: boolean) => void;
   onActivePresetChange?: (preset: InteriorPresetKey) => void;
 }
 
@@ -37,31 +46,48 @@ export function ThreeBarclayViewer({
   activePreset,
   presetNonce,
   walkMode,
+  measureMode,
   timeOfDay,
   isMobile,
   onWalkModeChange,
+  onMeasureModeChange,
   onActivePresetChange,
 }: ThreeBarclayViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const joyRingRef = useRef<HTMLDivElement | null>(null);
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
+  const labelDomMapRef = useRef<Map<string, HTMLElement>>(new Map());
 
   const [loadMsg, setLoadMsg] = useState<string>('Loading Two Bed apartment…');
   const [loadPct, setLoadPct] = useState<number>(0);
   const [modelsReady, setModelsReady] = useState<boolean>(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [doorHint, setDoorHint] = useState<string | null>(null);
+  const [measureLockMode, setMeasureLockMode] = useState<MeasureLockMode>('free');
+  const [measureUnit, setMeasureUnit] = useState<MeasureUnit>('m');
+  const [measureSnapshot, setMeasureSnapshot] = useState<MeasureSnapshot>({
+    hasPendingStart: false,
+    pendingStart: null,
+    livePreview: null,
+    segments: [],
+  });
 
   const callbacksRef = useRef({
     onWalkModeChange,
+    onMeasureModeChange,
     onActivePresetChange,
   });
   callbacksRef.current = {
     onWalkModeChange,
+    onMeasureModeChange,
     onActivePresetChange,
   };
   const timeOfDayRef = useRef<TimeOfDayKey>(timeOfDay);
   timeOfDayRef.current = timeOfDay;
+  const measureModeRef = useRef<boolean>(measureMode);
+  measureModeRef.current = measureMode;
+  const measureLockModeRef = useRef<MeasureLockMode>(measureLockMode);
+  measureLockModeRef.current = measureLockMode;
 
   const joyVectorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const sceneApiRef = useRef<{
@@ -71,6 +97,12 @@ export function ThreeBarclayViewer({
     turnBy: (yawDeltaRad: number) => void;
     toggleNearestDoor: () => void;
     pokeWalk: () => void;
+    setMeasureEnabled: (on: boolean) => void;
+    setMeasureLockMode: (mode: MeasureLockMode) => void;
+    undoMeasure: () => void;
+    removeMeasureSegment: (id: string) => void;
+    clearMeasures: () => void;
+    syncMeasureLabels: () => void;
   } | null>(null);
 
   useEffect(() => {
@@ -236,6 +268,17 @@ export function ThreeBarclayViewer({
 
     const carvedDoors: CarvedDoor[] = [];
     const collidableWalls: THREE.Object3D[] = [];
+    let measureTargets: THREE.Object3D[] = [];
+
+    const measureTool = new MeasureTool3D({
+      onChange: (snap) => {
+        if (!disposed) setMeasureSnapshot(snap);
+      },
+      onRequestRender: requestRender,
+    });
+    measureTool.setEnabled(measureModeRef.current);
+    measureTool.setLockMode(measureLockModeRef.current);
+    scene.add(measureTool.group);
 
     const prepInterior = (root: THREE.Object3D) => {
       root.updateMatrixWorld(true);
@@ -537,6 +580,7 @@ export function ThreeBarclayViewer({
           collidableWalls.push(m);
         }
       });
+      measureTargets = scene.children.filter((obj) => obj !== measureTool.group);
     };
 
     const applyTimeOfDay = (todKey: TimeOfDayKey) => {
@@ -784,12 +828,20 @@ export function ThreeBarclayViewer({
       return false;
     };
 
-    // Keyboard WASD / Arrow keys + E to toggle door
+    // Keyboard WASD / Arrow keys + E to toggle door + M/Esc for measure
     const keys: Record<string, boolean> = {};
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       keys[e.code] = true;
-      if (e.code === 'KeyE' && fp) {
+      if (e.code === 'KeyE' && fp && !measureModeRef.current) {
         toggleDoorAt(0, 0, 2.8);
+      } else if (e.code === 'KeyM') {
+        callbacksRef.current.onMeasureModeChange(!measureModeRef.current);
+      } else if (e.code === 'Escape' && measureModeRef.current) {
+        if (!measureTool.cancelActive()) {
+          measureTool.undoLast();
+        }
       }
       if (fp) requestRender();
     };
@@ -799,11 +851,12 @@ export function ThreeBarclayViewer({
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
 
-    // Drag-to-look & click-to-toggle doors & wheel/pinch zoom
+    // Drag-to-look & click-to-toggle doors / measure points & wheel/pinch zoom
     const fpPts = new Map<number, [number, number]>();
     let dragStart: { x: number; y: number; id: number } | null = null;
     let pinch0 = 0;
     let fov0 = 70;
+    let lastMeasureHoverAt = 0;
 
     const onPointerDown = (e: PointerEvent) => {
       dragStart = { x: e.clientX, y: e.clientY, id: e.pointerId };
@@ -819,6 +872,23 @@ export function ThreeBarclayViewer({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (measureModeRef.current && e.buttons === 0 && !flying && fpPts.size === 0) {
+        const now = performance.now();
+        if (now - lastMeasureHoverAt >= 28 && measureTargets.length) {
+          lastMeasureHoverAt = now;
+          const r = renderer.domElement.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            measureTool.updateHover(
+              ((e.clientX - r.left) / r.width) * 2 - 1,
+              -((e.clientY - r.top) / r.height) * 2 + 1,
+              camera,
+              measureTargets,
+              true
+            );
+          }
+        }
+      }
+
       if (!fp || !fpPts.has(e.pointerId)) return;
       const prev = fpPts.get(e.pointerId)!;
       if (fpPts.size === 1) {
@@ -843,17 +913,25 @@ export function ThreeBarclayViewer({
         const dist = Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y);
         if (dist < 6 && !flying) {
           const r = renderer.domElement.getBoundingClientRect();
-          toggleDoorAt(
-            ((e.clientX - r.left) / r.width) * 2 - 1,
-            -((e.clientY - r.top) / r.height) * 2 + 1,
-            fp ? 3.5 : 40
-          );
+          const ndcX = ((e.clientX - r.left) / r.width) * 2 - 1;
+          const ndcY = -((e.clientY - r.top) / r.height) * 2 + 1;
+          if (measureModeRef.current && measureTargets.length) {
+            measureTool.handleClick(ndcX, ndcY, camera, measureTargets, true);
+          } else {
+            toggleDoorAt(ndcX, ndcY, fp ? 3.5 : 40);
+          }
         }
         dragStart = null;
       }
       if (fp) {
         fpPts.delete(e.pointerId);
         if (fpPts.size < 2) pinch0 = 0;
+      }
+    };
+
+    const onPointerLeave = () => {
+      if (measureModeRef.current) {
+        measureTool.clearHover();
       }
     };
 
@@ -869,6 +947,7 @@ export function ThreeBarclayViewer({
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointercancel', onPointerUp);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
 
     const resize = () => {
@@ -916,6 +995,29 @@ export function ThreeBarclayViewer({
       },
       pokeWalk: () => {
         if (fp) requestRender();
+      },
+      setMeasureEnabled: (on: boolean) => {
+        measureTool.setEnabled(on);
+      },
+      setMeasureLockMode: (mode: MeasureLockMode) => {
+        measureTool.setLockMode(mode);
+      },
+      undoMeasure: () => {
+        measureTool.undoLast();
+      },
+      removeMeasureSegment: (id: string) => {
+        measureTool.removeSegment(id);
+      },
+      clearMeasures: () => {
+        measureTool.clearAll();
+      },
+      syncMeasureLabels: () => {
+        measureTool.syncLabelPositions(
+          camera,
+          host.clientWidth,
+          host.clientHeight,
+          labelDomMapRef.current
+        );
       },
     };
 
@@ -975,6 +1077,12 @@ export function ThreeBarclayViewer({
       }
 
       renderer.render(scene, camera);
+      measureTool.syncLabelPositions(
+        camera,
+        host.clientWidth,
+        host.clientHeight,
+        labelDomMapRef.current
+      );
       if (keepLooping) scheduleFrame();
     };
 
@@ -997,8 +1105,11 @@ export function ThreeBarclayViewer({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerUp);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       renderer.domElement.removeEventListener('wheel', onWheel);
 
+      scene.remove(measureTool.group);
+      measureTool.dispose();
       loadedTextures.forEach((t) => t.dispose());
       envTarget.dispose();
       scene.traverse((obj) => {
@@ -1043,6 +1154,21 @@ export function ThreeBarclayViewer({
   useEffect(() => {
     sceneApiRef.current?.applyTimeOfDay(timeOfDay);
   }, [timeOfDay]);
+
+  // Sync Measure mode & lock constraints
+  useEffect(() => {
+    sceneApiRef.current?.setMeasureEnabled(measureMode);
+    sceneApiRef.current?.syncMeasureLabels();
+  }, [measureMode]);
+
+  useEffect(() => {
+    sceneApiRef.current?.setMeasureLockMode(measureLockMode);
+    sceneApiRef.current?.syncMeasureLabels();
+  }, [measureLockMode]);
+
+  useEffect(() => {
+    sceneApiRef.current?.syncMeasureLabels();
+  }, [measureSnapshot, measureUnit]);
 
   // Bind on-screen virtual joystick (works for both touch & mouse!)
   useEffect(() => {
@@ -1116,7 +1242,10 @@ export function ThreeBarclayViewer({
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-zinc-950">
-      <div ref={containerRef} className="h-full w-full" />
+      <div
+        ref={containerRef}
+        className={`h-full w-full ${measureMode ? 'cursor-crosshair' : ''}`}
+      />
 
       {!modelsReady && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center bg-zinc-950/80 px-6 text-center">
@@ -1132,8 +1261,25 @@ export function ThreeBarclayViewer({
         </div>
       )}
 
+      {/* Interactive Point-to-Point Measurement Overlay */}
+      {modelsReady && (
+        <MeasureHudOverlay
+          measureMode={measureMode}
+          lockMode={measureLockMode}
+          unit={measureUnit}
+          snapshot={measureSnapshot}
+          labelDomMapRef={labelDomMapRef}
+          onLockModeChange={setMeasureLockMode}
+          onUnitChange={setMeasureUnit}
+          onUndo={() => sceneApiRef.current?.undoMeasure()}
+          onClearAll={() => sceneApiRef.current?.clearMeasures()}
+          onRemoveSegment={(id) => sceneApiRef.current?.removeMeasureSegment(id)}
+          onExitMeasure={() => onMeasureModeChange(false)}
+        />
+      )}
+
       {/* Subtle walk guidance bar */}
-      {walkMode && modelsReady && (
+      {walkMode && modelsReady && !measureMode && (
         <div className="pointer-events-none absolute top-4 left-1/2 z-10 -translate-x-1/2 border border-zinc-800 bg-zinc-950/90 px-3.5 py-1.5 text-[11px] text-zinc-300 shadow-lg">
           Drag to look around · WASD / Joystick to walk · Click a door or press E to open/close
         </div>

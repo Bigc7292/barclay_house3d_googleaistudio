@@ -2495,6 +2495,7 @@ export function buildLowerGfScene(options: {
     })
   );
   const canalWater = new THREE.Mesh(track(new THREE.PlaneGeometry(62, 24)), canalWaterMat);
+  canalWater.name = 'CanalWater';
   canalWater.rotation.x = -Math.PI / 2;
   canalWater.position.set(0, -0.94, -14.2);
   canalWater.receiveShadow = true;
