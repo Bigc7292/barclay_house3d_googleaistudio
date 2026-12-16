@@ -482,6 +482,24 @@ function BarclayMapController({
 
     let rafId = 0;
     let lastTime = performance.now();
+    let lastStatsEmitAt = 0;
+
+    const emitStats = () => {
+      const nextStats: Map3DCameraStats = {
+        heading: Math.round((((el.heading ?? 0) % 360) + 360) % 360),
+        tilt: Math.round(el.tilt ?? 0),
+        range: Math.round(el.range ?? 0),
+      };
+      const prev = lastStatsRef.current;
+      if (
+        prev.heading !== nextStats.heading ||
+        prev.tilt !== nextStats.tilt ||
+        prev.range !== nextStats.range
+      ) {
+        lastStatsRef.current = nextStats;
+        onCameraStatsChange?.(nextStats);
+      }
+    };
 
     const step = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000));
@@ -507,7 +525,7 @@ function BarclayMapController({
             : (el.center as unknown as google.maps.LatLngAltitudeLiteral)
           : MAP3D_CAMERA_PRESETS.street.center;
         const headingRad = ((el.heading ?? 10) * Math.PI) / 180;
-        const speedMps = Math.max(45, Math.min(520, (el.range ?? 122) * 1.15));
+        const speedMps = Math.max(28, Math.min(440, (el.range ?? 122) * 0.78));
         const northMeters =
           speedMps * dt * (v.panForward * Math.cos(headingRad) - v.panRight * Math.sin(headingRad));
         const eastMeters =
@@ -516,30 +534,25 @@ function BarclayMapController({
         el.center = {
           lat: curCenter.lat + northMeters / 111320,
           lng: curCenter.lng + eastMeters / (111320 * Math.max(0.2, Math.cos(latRad))),
-          altitude: curCenter.altitude ?? 35,
+          altitude: currentCenterAlt(curCenter),
         };
       }
 
-      const nextStats: Map3DCameraStats = {
-        heading: Math.round((((el.heading ?? 0) % 360) + 360) % 360),
-        tilt: Math.round(el.tilt ?? 0),
-        range: Math.round(el.range ?? 0),
-      };
-      const prev = lastStatsRef.current;
-      if (
-        prev.heading !== nextStats.heading ||
-        prev.tilt !== nextStats.tilt ||
-        prev.range !== nextStats.range
-      ) {
-        lastStatsRef.current = nextStats;
-        onCameraStatsChange?.(nextStats);
+      if (now - lastStatsEmitAt >= 120) {
+        lastStatsEmitAt = now;
+        emitStats();
       }
 
       rafId = window.requestAnimationFrame(step);
     };
 
+    const currentCenterAlt = (c: google.maps.LatLngAltitudeLiteral) => c.altitude ?? 35;
+
     rafId = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      emitStats();
+    };
   }, [motionActive, motionVectorRef, map3d, map3dRef, onCameraStatsChange, onOrbitStateChange]);
 
   const routePath = useMemo(() => {

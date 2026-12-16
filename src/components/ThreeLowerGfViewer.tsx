@@ -4,7 +4,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   TIME_OF_DAY_PRESETS,
-  sunPos,
   type TimeOfDayKey,
 } from '../data/barclayGeo';
 import {
@@ -15,24 +14,45 @@ import {
   type WallTypeId,
 } from '../data/lowerGfPlan';
 import { buildLowerGfScene, type LowerGfSceneResources } from '../three/buildLowerGfScene';
+import { inspectAtNdc, type InspectSpecResult } from '../three/inspectSpecs';
 import {
   MeasureTool3D,
   type MeasureLockMode,
   type MeasureSnapshot,
+  type MeasureToolMode,
   type MeasureUnit,
 } from '../three/measureTool';
+import {
+  attachClipPlaneToRoot,
+  loadSavedMeasures,
+  resolveSolarAngleAndKey,
+  saveMeasures,
+} from '../three/viewerHelpers';
+import { InspectSpecCard } from './InspectSpecCard';
+import { InteriorMiniMap } from './InteriorMiniMap';
 import { MeasureHudOverlay } from './MeasureHudOverlay';
+import { SectionSunPanel } from './SectionSunPanel';
+
+const STORAGE_KEY_LGF_MEASURES = 'barclay_measures_lowergf_v1';
 
 interface ThreeLowerGfViewerProps {
   activePreset: LowerGfPresetKey;
   presetNonce: number;
   walkMode: boolean;
   measureMode: boolean;
+  inspectMode: boolean;
+  sectionPanelOpen: boolean;
+  sectionHeightM: number | null;
+  solarHour: number | null;
   timeOfDay: TimeOfDayKey;
   showWallTypes: boolean;
   isMobile: boolean;
   onWalkModeChange: (walk: boolean) => void;
   onMeasureModeChange: (measure: boolean) => void;
+  onInspectModeChange: (inspect: boolean) => void;
+  onSectionPanelOpenChange: (open: boolean) => void;
+  onSectionHeightChange: (heightM: number | null) => void;
+  onSolarHourChange: (hour: number | null) => void;
   onActivePresetChange?: (preset: LowerGfPresetKey) => void;
 }
 
@@ -43,44 +63,66 @@ export function ThreeLowerGfViewer({
   presetNonce,
   walkMode,
   measureMode,
+  inspectMode,
+  sectionPanelOpen,
+  sectionHeightM,
+  solarHour,
   timeOfDay,
   showWallTypes,
   isMobile,
   onWalkModeChange,
   onMeasureModeChange,
+  onInspectModeChange,
+  onSectionPanelOpenChange,
+  onSectionHeightChange,
+  onSolarHourChange,
   onActivePresetChange,
 }: ThreeLowerGfViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const joyRingRef = useRef<HTMLDivElement | null>(null);
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
   const labelDomMapRef = useRef<Map<string, HTMLElement>>(new Map());
+  const miniMapMarkerRef = useRef<SVGGElement | null>(null);
 
   const [ready, setReady] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [doorHint, setDoorHint] = useState<string | null>(null);
   const [currentDatum, setCurrentDatum] = useState<'0.000' | '-0.700'>('-0.700');
+  const [inspectSpec, setInspectSpec] = useState<InspectSpecResult | null>(null);
+  const [measureToolMode, setMeasureToolMode] = useState<MeasureToolMode>('distance');
   const [measureLockMode, setMeasureLockMode] = useState<MeasureLockMode>('free');
   const [measureUnit, setMeasureUnit] = useState<MeasureUnit>('m');
+  const [measureSnapCorners, setMeasureSnapCorners] = useState<boolean>(true);
   const [measureSnapshot, setMeasureSnapshot] = useState<MeasureSnapshot>({
+    toolMode: 'distance',
+    snapKind: null,
     hasPendingStart: false,
     pendingStart: null,
     livePreview: null,
+    liveAreaPreview: null,
     segments: [],
+    areas: [],
   });
 
   const callbacksRef = useRef({
     onWalkModeChange,
     onMeasureModeChange,
+    onInspectModeChange,
     onActivePresetChange,
   });
   callbacksRef.current = {
     onWalkModeChange,
     onMeasureModeChange,
+    onInspectModeChange,
     onActivePresetChange,
   };
   const timeOfDayRef = useRef<TimeOfDayKey>(timeOfDay);
   timeOfDayRef.current = timeOfDay;
+  const solarHourRef = useRef<number | null>(solarHour);
+  solarHourRef.current = solarHour;
+  const sectionHeightRef = useRef<number | null>(sectionHeightM);
+  sectionHeightRef.current = sectionHeightM;
   const showWallTypesRef = useRef<boolean>(showWallTypes);
   showWallTypesRef.current = showWallTypes;
   const activePresetRef = useRef<LowerGfPresetKey>(activePreset);
@@ -89,22 +131,34 @@ export function ThreeLowerGfViewer({
   walkModeRef.current = walkMode;
   const measureModeRef = useRef<boolean>(measureMode);
   measureModeRef.current = measureMode;
+  const inspectModeRef = useRef<boolean>(inspectMode);
+  inspectModeRef.current = inspectMode;
+  const measureToolModeRef = useRef<MeasureToolMode>(measureToolMode);
+  measureToolModeRef.current = measureToolMode;
   const measureLockModeRef = useRef<MeasureLockMode>(measureLockMode);
   measureLockModeRef.current = measureLockMode;
+  const measureSnapCornersRef = useRef<boolean>(measureSnapCorners);
+  measureSnapCornersRef.current = measureSnapCorners;
 
   const joyVectorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const turnRateRef = useRef<number>(0);
   const sceneApiRef = useRef<{
     applyPreset: (k: LowerGfPresetKey) => void;
     setWalkMode: (on: boolean) => void;
-    applyTimeOfDay: (tod: TimeOfDayKey) => void;
+    applyTimeOfDay: (tod: TimeOfDayKey, customHour: number | null) => void;
+    setSectionHeight: (heightM: number | null) => void;
     setWallTypes: (on: boolean) => void;
     turnBy: (yawDeltaRad: number) => void;
     toggleNearestDoor: () => void;
     pokeWalk: () => void;
     setMeasureEnabled: (on: boolean) => void;
+    setMeasureToolMode: (mode: MeasureToolMode) => void;
     setMeasureLockMode: (mode: MeasureLockMode) => void;
+    setMeasureSnapCorners: (snap: boolean) => void;
+    completeMeasureArea: () => void;
     undoMeasure: () => void;
     removeMeasureSegment: (id: string) => void;
+    removeMeasureArea: (id: string) => void;
     clearMeasures: () => void;
     syncMeasureLabels: () => void;
   } | null>(null);
@@ -183,6 +237,11 @@ export function ThreeLowerGfViewer({
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 0.84;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.localClippingEnabled = true;
+      const clipPlane = new THREE.Plane(
+        new THREE.Vector3(0, -1, 0),
+        sectionHeightRef.current ?? 20
+      );
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.domElement.style.display = 'block';
@@ -224,8 +283,9 @@ export function ThreeLowerGfViewer({
     controls.maxPolarAngle = Math.PI * 0.485;
     controls.minDistance = 2.0;
     controls.maxDistance = 36;
-    controls.rotateSpeed = 0.65;
-    controls.zoomSpeed = 0.9;
+    controls.rotateSpeed = 0.85;
+    controls.zoomSpeed = 1.1;
+    controls.panSpeed = 0.9;
 
     const hemi = new THREE.HemisphereLight(0xffdcb8, 0x8f7458, 0.38);
     scene.add(hemi);
@@ -258,22 +318,34 @@ export function ThreeLowerGfViewer({
     });
     scene.add(resources.root);
     resources.setWallTypeOverlay(showWallTypesRef.current);
+    attachClipPlaneToRoot(resources.root, clipPlane);
 
+    let hydrationComplete = false;
     const measureTool = new MeasureTool3D({
       onChange: (snap) => {
-        if (!disposed) setMeasureSnapshot(snap);
+        if (!disposed) {
+          setMeasureSnapshot(snap);
+          if (hydrationComplete) {
+            saveMeasures(STORAGE_KEY_LGF_MEASURES, measureTool.exportState());
+          }
+        }
       },
       onRequestRender: () => requestRender(),
     });
     measureTool.setEnabled(measureModeRef.current);
+    measureTool.setToolMode(measureToolModeRef.current);
     measureTool.setLockMode(measureLockModeRef.current);
+    measureTool.setSnapCorners(measureSnapCornersRef.current);
+    const savedMeasures = loadSavedMeasures(STORAGE_KEY_LGF_MEASURES);
+    if (savedMeasures) measureTool.importState(savedMeasures);
+    hydrationComplete = true;
     scene.add(measureTool.group);
     const measureTargets: THREE.Object3D[] = [resources.root];
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        swTimerId = window.setTimeout(cb, 80);
+        swTimerId = window.setTimeout(cb, 16);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -285,18 +357,21 @@ export function ThreeLowerGfViewer({
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          swTimerId = window.setTimeout(poll, 5);
+          swTimerId = window.setTimeout(poll, 4);
         } else {
           if (sync) gl.deleteSync(sync);
-          swTimerId = window.setTimeout(cb, 80);
+          swTimerId = window.setTimeout(cb, 16);
         }
       };
-      swTimerId = window.setTimeout(poll, 5);
+      swTimerId = window.setTimeout(poll, 4);
     };
 
     const fw = new THREE.Vector3();
     const rt = new THREE.Vector3();
     const mv = new THREE.Vector3();
+    const mapDir = new THREE.Vector3();
+    let velX = 0;
+    let velZ = 0;
     let prevTime = performance.now();
     let lastReportedDatum: '0.000' | '-0.700' = '-0.700';
 
@@ -316,6 +391,12 @@ export function ThreeLowerGfViewer({
 
       if (!flying) {
         if (fp) {
+          if (turnRateRef.current !== 0) {
+            yaw += turnRateRef.current * dt;
+            camera.rotation.set(pitch, yaw, 0, 'YXZ');
+            keepLooping = true;
+          }
+
           camera.getWorldDirection(fw);
           fw.y = 0;
           fw.normalize();
@@ -330,26 +411,65 @@ export function ThreeLowerGfViewer({
           const j = joyVectorRef.current;
           mv.addScaledVector(fw, -j.y).addScaledVector(rt, j.x);
 
-          const mag = Math.min(1, mv.length());
-          if (mag >= 0.05) {
-            mv.normalize().multiplyScalar(1.55 * dt * mag);
-            if (!blocked(mv.x, 0)) camera.position.x += mv.x;
-            if (!blocked(0, mv.z)) camera.position.z += mv.z;
+          const rawMag = Math.min(1, mv.length());
+          let targetVx = 0;
+          let targetVz = 0;
+          if (rawMag >= 0.04) {
+            const sprintMult = keys.ShiftLeft || keys.ShiftRight ? 1.48 : 1.0;
+            const easedMag = 0.32 + 0.68 * rawMag;
+            const speed = 2.45 * sprintMult * easedMag;
+            mv.normalize();
+            targetVx = mv.x * speed;
+            targetVz = mv.z * speed;
+          }
+
+          const accelLambda = rawMag >= 0.04 ? 18 : 14;
+          velX = THREE.MathUtils.damp(velX, targetVx, accelLambda, dt);
+          velZ = THREE.MathUtils.damp(velZ, targetVz, accelLambda, dt);
+
+          const speedSq = velX * velX + velZ * velZ;
+          if (speedSq > 0.0004) {
+            const stepX = velX * dt;
+            const stepZ = velZ * dt;
+            if (!blocked(stepX, 0)) {
+              camera.position.x += stepX;
+            } else if (!blocked(stepX * 0.45, 0)) {
+              camera.position.x += stepX * 0.45;
+              velX *= 0.4;
+            } else {
+              velX = 0;
+            }
+            if (!blocked(0, stepZ)) {
+              camera.position.z += stepZ;
+            } else if (!blocked(0, stepZ * 0.45)) {
+              camera.position.z += stepZ * 0.45;
+              velZ *= 0.4;
+            } else {
+              velZ = 0;
+            }
             keepLooping = true;
+          } else {
+            velX = 0;
+            velZ = 0;
           }
 
           // Split-level elevation damping between LEVEL 0.000 and LEVEL -0.700 across stairs
           const targetEyeY = lowerGfFloorYAt(camera.position.x, camera.position.z) + EYE_OFFSET_M;
           if (Math.abs(camera.position.y - targetEyeY) > 0.003) {
-            camera.position.y = THREE.MathUtils.damp(camera.position.y, targetEyeY, 10, dt);
+            camera.position.y = THREE.MathUtils.damp(camera.position.y, targetEyeY, 12, dt);
             keepLooping = true;
           } else {
             camera.position.y = targetEyeY;
           }
           updateDatumBadge();
         } else if (controls.enabled && controls.enableDamping) {
+          velX = 0;
+          velZ = 0;
           if (controls.update()) keepLooping = true;
         }
+      } else {
+        velX = 0;
+        velZ = 0;
       }
 
       for (const door of resources.doors) {
@@ -370,7 +490,11 @@ export function ThreeLowerGfViewer({
         currentPreset === 'g13_overview' ||
         currentPreset === 'g12_overview' ||
         currentPreset === 'g11_overview';
-      resources.ceilingMesh.visible = !(isOverview || camera.position.y >= 2.05);
+      resources.ceilingMesh.visible = !(
+        isOverview ||
+        camera.position.y >= 2.05 ||
+        sectionHeightRef.current !== null
+      );
 
       renderer.render(scene, camera);
       measureTool.syncLabelPositions(
@@ -379,6 +503,20 @@ export function ThreeLowerGfViewer({
         host.clientHeight,
         labelDomMapRef.current
       );
+
+      // Update live corner mini-map marker without React re-renders
+      const markerEl = miniMapMarkerRef.current;
+      if (markerEl) {
+        camera.getWorldDirection(mapDir);
+        const mx = Math.max(-10.5, Math.min(10.8, fp ? camera.position.x : controls.target.x));
+        const mz = Math.max(-6.5, Math.min(6.2, fp ? camera.position.z : controls.target.z));
+        const deg = (Math.atan2(mapDir.x, -mapDir.z) * 180) / Math.PI;
+        markerEl.setAttribute(
+          'transform',
+          `translate(${mx.toFixed(2)}, ${mz.toFixed(2)}) rotate(${deg.toFixed(1)})`
+        );
+      }
+
       return keepLooping;
     };
 
@@ -502,10 +640,10 @@ export function ThreeLowerGfViewer({
       },
     };
 
-    const applyTimeOfDay = (todKey: TimeOfDayKey) => {
-      const tod = TIME_OF_DAY_PRESETS[todKey];
-      const profile = lgfLightingProfiles[todKey];
-      const [elevDeg, azimDeg] = sunPos(tod.hour);
+    const applyTimeOfDay = (todKey: TimeOfDayKey, customHour: number | null) => {
+      const { effectiveKey, elevDeg, azimDeg } = resolveSolarAngleAndKey(todKey, customHour);
+      const tod = TIME_OF_DAY_PRESETS[effectiveKey];
+      const profile = lgfLightingProfiles[effectiveKey];
       const elev = (Math.max(10, elevDeg) * Math.PI) / 180;
       const azim = (azimDeg * Math.PI) / 180;
       const dist = 26;
@@ -630,7 +768,7 @@ export function ThreeLowerGfViewer({
 
       if (isDollhouse) {
         exitFP(true);
-        flyTo(v, 900, () => {
+        flyTo(v, 640, () => {
           controls.enabled = true;
           controls.update();
           requestRender();
@@ -649,22 +787,26 @@ export function ThreeLowerGfViewer({
           f: v.f,
         };
         fp = false;
-        flyTo(mid, 400, () => {
-          flyTo(v, 720, () => enterFP(true));
+        flyTo(mid, 280, () => {
+          flyTo(v, 500, () => enterFP(true));
         });
       } else {
-        flyTo(v, 900, () => enterFP(true));
+        flyTo(v, 640, () => enterFP(true));
       }
     };
 
     const setWalkModeImperative = (wantWalk: boolean) => {
+      const isOverview =
+        currentPreset === 'lgf_all' ||
+        currentPreset === 'g13_overview' ||
+        currentPreset === 'g12_overview' ||
+        currentPreset === 'g11_overview';
+      // Do not clobber an in-flight preset transition fired alongside state sync
+      if (flying && ((wantWalk && !isOverview) || (!wantWalk && isOverview))) {
+        return;
+      }
       if (wantWalk === fp && !flying) return;
       if (wantWalk) {
-        const isOverview =
-          currentPreset === 'lgf_all' ||
-          currentPreset === 'g13_overview' ||
-          currentPreset === 'g12_overview' ||
-          currentPreset === 'g11_overview';
         if (isOverview || camera.position.y > 2.05) {
           const fallbackRoom: LowerGfPresetKey =
             currentPreset === 'g11_overview'
@@ -674,15 +816,23 @@ export function ThreeLowerGfViewer({
                 : 'g13_lounge';
           currentPreset = fallbackRoom;
           callbacksRef.current.onActivePresetChange?.(fallbackRoom);
-          flyTo(LOWER_GF_PRESETS[fallbackRoom], 900, () => enterFP(true));
+          flyTo(LOWER_GF_PRESETS[fallbackRoom], 620, () => enterFP(true));
         } else {
           enterFP(true);
         }
       } else {
-        currentPreset = 'lgf_all';
-        callbacksRef.current.onActivePresetChange?.('lgf_all');
+        const unitOverview: LowerGfPresetKey =
+          LOWER_GF_PRESETS[currentPreset]?.unit === 'g13'
+            ? 'g13_overview'
+            : LOWER_GF_PRESETS[currentPreset]?.unit === 'g12'
+              ? 'g12_overview'
+              : LOWER_GF_PRESETS[currentPreset]?.unit === 'g11'
+                ? 'g11_overview'
+                : 'lgf_all';
+        currentPreset = unitOverview;
+        callbacksRef.current.onActivePresetChange?.(unitOverview);
         exitFP(true);
-        flyTo(LOWER_GF_PRESETS.lgf_all, 900, () => {
+        flyTo(LOWER_GF_PRESETS[unitOverview], 620, () => {
           controls.enabled = true;
           controls.update();
           requestRender();
@@ -715,19 +865,27 @@ export function ThreeLowerGfViewer({
     const colRay = new THREE.Raycaster();
     const rayOrigin = new THREE.Vector3();
     const rayDir = new THREE.Vector3();
+    const closedDoorCache: THREE.Object3D[] = [];
     const blocked = (dx: number, dz: number): boolean => {
       const len = Math.hypot(dx, dz);
       if (len < 1e-5) return false;
       rayDir.set(dx / len, 0, dz / len);
       const floorY = lowerGfFloorYAt(camera.position.x, camera.position.z);
-      const closedDoorMeshes = resources.doors.filter((d) => !d.open).map((d) => d.hitMesh);
-      const targets = resources.collidableMeshes.concat(closedDoorMeshes);
+      closedDoorCache.length = 0;
+      for (let i = 0; i < resources.doors.length; i++) {
+        if (!resources.doors[i].open) closedDoorCache.push(resources.doors[i].hitMesh);
+      }
       for (const relH of [0.45, 1.15]) {
         rayOrigin.set(camera.position.x, floorY + relH, camera.position.z);
         colRay.set(rayOrigin, rayDir);
-        colRay.far = len + 0.21;
-        const hits = colRay.intersectObjects(targets, false);
-        if (hits.length > 0) return true;
+        colRay.far = len + 0.2;
+        if (colRay.intersectObjects(resources.collidableMeshes, false).length > 0) return true;
+        if (
+          closedDoorCache.length > 0 &&
+          colRay.intersectObjects(closedDoorCache, false).length > 0
+        ) {
+          return true;
+        }
       }
       return false;
     };
@@ -737,13 +895,21 @@ export function ThreeLowerGfViewer({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       keys[e.code] = true;
-      if (e.code === 'KeyE' && fp && !measureModeRef.current) {
+      if (e.code === 'KeyE' && fp && !measureModeRef.current && !inspectModeRef.current) {
         toggleDoorAt(0, 0, 2.8);
       } else if (e.code === 'KeyM') {
         callbacksRef.current.onMeasureModeChange(!measureModeRef.current);
-      } else if (e.code === 'Escape' && measureModeRef.current) {
-        if (!measureTool.cancelActive()) {
-          measureTool.undoLast();
+      } else if (e.code === 'KeyI') {
+        callbacksRef.current.onInspectModeChange(!inspectModeRef.current);
+      } else if (e.code === 'Enter' && measureModeRef.current && measureToolModeRef.current === 'area') {
+        measureTool.completeAreaPolygon();
+      } else if (e.code === 'Escape') {
+        if (measureModeRef.current) {
+          if (!measureTool.cancelActive()) {
+            measureTool.undoLast();
+          }
+        } else if (inspectModeRef.current) {
+          callbacksRef.current.onInspectModeChange(false);
         }
       }
       if (fp) requestRender();
@@ -751,8 +917,14 @@ export function ThreeLowerGfViewer({
     const onKeyUp = (e: KeyboardEvent) => {
       keys[e.code] = false;
     };
+    const onWindowBlur = () => {
+      for (const k of Object.keys(keys)) keys[k] = false;
+      turnRateRef.current = 0;
+      joyVectorRef.current = { x: 0, y: 0 };
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     const fpPts = new Map<number, [number, number]>();
     let dragStart: { x: number; y: number; id: number } | null = null;
@@ -794,7 +966,7 @@ export function ThreeLowerGfViewer({
       if (!fp || !fpPts.has(e.pointerId)) return;
       const prev = fpPts.get(e.pointerId)!;
       if (fpPts.size === 1) {
-        const s = (0.0045 * camera.fov) / 70;
+        const s = (0.0062 * camera.fov) / 70;
         yaw += (e.clientX - prev[0]) * s;
         pitch = Math.max(-1.32, Math.min(1.32, pitch + (e.clientY - prev[1]) * s));
         camera.rotation.set(pitch, yaw, 0, 'YXZ');
@@ -819,6 +991,15 @@ export function ThreeLowerGfViewer({
           const ndcY = -((e.clientY - r.top) / r.height) * 2 + 1;
           if (measureModeRef.current) {
             measureTool.handleClick(ndcX, ndcY, camera, measureTargets, true);
+          } else if (inspectModeRef.current) {
+            const spec = inspectAtNdc({
+              space: 'lowergf',
+              ndcX,
+              ndcY,
+              camera,
+              targets: measureTargets,
+            });
+            setInspectSpec(spec);
           } else {
             toggleDoorAt(ndcX, ndcY, fp ? 3.5 : 42);
           }
@@ -886,12 +1067,16 @@ export function ThreeLowerGfViewer({
       }
     }
 
-    applyTimeOfDay(timeOfDayRef.current);
+    applyTimeOfDay(timeOfDayRef.current, solarHourRef.current);
 
     sceneApiRef.current = {
       applyPreset,
       setWalkMode: setWalkModeImperative,
       applyTimeOfDay,
+      setSectionHeight: (heightM: number | null) => {
+        clipPlane.constant = heightM ?? 20;
+        requestRender();
+      },
       setWallTypes: (on: boolean) => {
         resources.setWallTypeOverlay(on);
         requestRender();
@@ -911,14 +1096,26 @@ export function ThreeLowerGfViewer({
       setMeasureEnabled: (on: boolean) => {
         measureTool.setEnabled(on);
       },
+      setMeasureToolMode: (mode: MeasureToolMode) => {
+        measureTool.setToolMode(mode);
+      },
       setMeasureLockMode: (mode: MeasureLockMode) => {
         measureTool.setLockMode(mode);
+      },
+      setMeasureSnapCorners: (snap: boolean) => {
+        measureTool.setSnapCorners(snap);
+      },
+      completeMeasureArea: () => {
+        measureTool.completeAreaPolygon();
       },
       undoMeasure: () => {
         measureTool.undoLast();
       },
       removeMeasureSegment: (id: string) => {
         measureTool.removeSegment(id);
+      },
+      removeMeasureArea: (id: string) => {
+        measureTool.removeArea(id);
       },
       clearMeasures: () => {
         measureTool.clearAll();
@@ -943,6 +1140,7 @@ export function ThreeLowerGfViewer({
       ro.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -967,7 +1165,7 @@ export function ThreeLowerGfViewer({
     cleanupFn = cleanupScene;
 
     resources.setWallTypeOverlay(showWallTypesRef.current);
-    applyTimeOfDay(timeOfDayRef.current);
+    applyTimeOfDay(timeOfDayRef.current, solarHourRef.current);
 
     if (!isSoftwareGl) {
       try {
@@ -1025,8 +1223,16 @@ export function ThreeLowerGfViewer({
   }, [walkMode]);
 
   useEffect(() => {
-    sceneApiRef.current?.applyTimeOfDay(timeOfDay);
-  }, [timeOfDay]);
+    sceneApiRef.current?.applyTimeOfDay(timeOfDay, solarHour);
+  }, [timeOfDay, solarHour]);
+
+  useEffect(() => {
+    sceneApiRef.current?.setSectionHeight(sectionHeightM);
+  }, [sectionHeightM]);
+
+  useEffect(() => {
+    if (!inspectMode) setInspectSpec(null);
+  }, [inspectMode]);
 
   useEffect(() => {
     sceneApiRef.current?.setWallTypes(showWallTypes);
@@ -1038,9 +1244,18 @@ export function ThreeLowerGfViewer({
   }, [measureMode]);
 
   useEffect(() => {
+    sceneApiRef.current?.setMeasureToolMode(measureToolMode);
+    sceneApiRef.current?.syncMeasureLabels();
+  }, [measureToolMode]);
+
+  useEffect(() => {
     sceneApiRef.current?.setMeasureLockMode(measureLockMode);
     sceneApiRef.current?.syncMeasureLabels();
   }, [measureLockMode]);
+
+  useEffect(() => {
+    sceneApiRef.current?.setMeasureSnapCorners(measureSnapCorners);
+  }, [measureSnapCorners]);
 
   useEffect(() => {
     sceneApiRef.current?.syncMeasureLabels();
@@ -1052,6 +1267,7 @@ export function ThreeLowerGfViewer({
     const knob = joyKnobRef.current;
     if (!ring || !knob || !walkMode) {
       joyVectorRef.current = { x: 0, y: 0 };
+      turnRateRef.current = 0;
       return;
     }
 
@@ -1131,7 +1347,7 @@ export function ThreeLowerGfViewer({
     <div className="relative h-full w-full overflow-hidden bg-zinc-950">
       <div
         ref={containerRef}
-        className={`h-full w-full ${measureMode ? 'cursor-crosshair' : ''}`}
+        className={`h-full w-full ${measureMode ? 'cursor-crosshair' : inspectMode ? 'cursor-help' : ''}`}
       />
 
       {!ready && (
@@ -1142,25 +1358,69 @@ export function ThreeLowerGfViewer({
         </div>
       )}
 
-      {/* Interactive Point-to-Point Measurement Overlay */}
+      {/* Interactive Point-to-Point & Area Measurement Overlay */}
       {ready && (
         <MeasureHudOverlay
           measureMode={measureMode}
+          toolMode={measureToolMode}
           lockMode={measureLockMode}
           unit={measureUnit}
+          snapCorners={measureSnapCorners}
           snapshot={measureSnapshot}
           labelDomMapRef={labelDomMapRef}
+          onToolModeChange={setMeasureToolMode}
           onLockModeChange={setMeasureLockMode}
           onUnitChange={setMeasureUnit}
+          onSnapCornersChange={setMeasureSnapCorners}
+          onCompleteArea={() => sceneApiRef.current?.completeMeasureArea()}
           onUndo={() => sceneApiRef.current?.undoMeasure()}
           onClearAll={() => sceneApiRef.current?.clearMeasures()}
           onRemoveSegment={(id) => sceneApiRef.current?.removeMeasureSegment(id)}
+          onRemoveArea={(id) => sceneApiRef.current?.removeMeasureArea(id)}
           onExitMeasure={() => onMeasureModeChange(false)}
         />
       )}
 
+      {/* Architectural Click-to-Inspect Card */}
+      {ready && (
+        <InspectSpecCard
+          inspectMode={inspectMode}
+          spec={inspectSpec}
+          onClearSpec={() => setInspectSpec(null)}
+          onExitInspect={() => onInspectModeChange(false)}
+        />
+      )}
+
+      {/* 3D Section Cut & Solar Daylight Study Panel */}
+      {ready && (
+        <SectionSunPanel
+          open={sectionPanelOpen}
+          minCutM={-0.35}
+          maxCutM={2.6}
+          sectionHeightM={sectionHeightM}
+          solarHour={solarHour}
+          timeOfDay={timeOfDay}
+          onSectionHeightChange={onSectionHeightChange}
+          onSolarHourChange={onSolarHourChange}
+          onClose={() => onSectionPanelOpenChange(false)}
+        />
+      )}
+
+      {/* Live Corner Mini-Map */}
+      {ready && (
+        <InteriorMiniMap
+          space="lowergf"
+          activePreset={activePreset}
+          markerDomRef={miniMapMarkerRef}
+          onSelectLgfPreset={(preset) => {
+            onActivePresetChange?.(preset);
+            sceneApiRef.current?.applyPreset(preset);
+          }}
+        />
+      )}
+
       {/* Split-level Walk Guidance & Live Datum Readout */}
-      {walkMode && ready && !measureMode && (
+      {walkMode && ready && !measureMode && !inspectMode && (
         <div className="pointer-events-none absolute top-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-3 border border-zinc-800 bg-zinc-950/92 px-3.5 py-1.5 text-[11px] text-zinc-300 shadow-lg">
           <span className="font-mono text-amber-300 tabular-nums">LEVEL {currentDatum}m</span>
           <span aria-hidden="true" className="text-zinc-600">
@@ -1207,16 +1467,18 @@ export function ThreeLowerGfViewer({
 
       {/* Virtual Joystick + Turn & Door Controls in Walk Mode */}
       {walkMode && ready && (
-        <div className="pointer-events-auto absolute bottom-28 left-4 z-20 flex items-end gap-3 sm:bottom-24 sm:left-5">
+        <div className="pointer-events-auto absolute bottom-28 left-4 z-20 flex items-end gap-2.5 sm:bottom-24 sm:left-5">
           <div
             ref={joyRingRef}
             aria-label="Walk joystick"
-            className="relative flex h-24 w-24 touch-none items-center justify-center rounded-full border border-zinc-600/80 bg-zinc-950/80 shadow-xl select-none"
+            className="relative flex h-24 w-24 touch-none items-center justify-center rounded-full border border-zinc-600/90 bg-zinc-950/85 shadow-xl select-none"
           >
+            <div className="pointer-events-none absolute top-1/2 right-2.5 left-2.5 h-px bg-zinc-800" />
+            <div className="pointer-events-none absolute top-2.5 bottom-2.5 left-1/2 w-px bg-zinc-800" />
             <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-zinc-700/70" />
             <div
               ref={joyKnobRef}
-              className="pointer-events-none h-9 w-9 rounded-full border border-amber-300/80 bg-amber-500/80 shadow-md"
+              className="pointer-events-none h-9 w-9 rounded-full border border-amber-300/90 bg-amber-500/85 shadow-md"
             />
           </div>
 
@@ -1224,17 +1486,51 @@ export function ThreeLowerGfViewer({
             <div className="flex gap-1">
               <button
                 type="button"
-                onClick={() => sceneApiRef.current?.turnBy(0.35)}
-                className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-amber-400/60 hover:text-white"
-                title="Turn left"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.currentTarget.dataset.downAt = String(performance.now());
+                  turnRateRef.current = 2.15;
+                  sceneApiRef.current?.pokeWalk();
+                }}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const heldMs = performance.now() - Number(e.currentTarget.dataset.downAt || 0);
+                  turnRateRef.current = 0;
+                  if (heldMs < 160) sceneApiRef.current?.turnBy(0.32);
+                }}
+                onPointerCancel={() => {
+                  turnRateRef.current = 0;
+                }}
+                className="touch-none border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 select-none hover:border-amber-400/60 hover:text-white active:border-amber-400 active:bg-amber-500/20"
+                title="Tap or hold to turn left"
               >
                 ↺ Turn L
               </button>
               <button
                 type="button"
-                onClick={() => sceneApiRef.current?.turnBy(-0.35)}
-                className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-amber-400/60 hover:text-white"
-                title="Turn right"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.currentTarget.dataset.downAt = String(performance.now());
+                  turnRateRef.current = -2.15;
+                  sceneApiRef.current?.pokeWalk();
+                }}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const heldMs = performance.now() - Number(e.currentTarget.dataset.downAt || 0);
+                  turnRateRef.current = 0;
+                  if (heldMs < 160) sceneApiRef.current?.turnBy(-0.32);
+                }}
+                onPointerCancel={() => {
+                  turnRateRef.current = 0;
+                }}
+                className="touch-none border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 select-none hover:border-amber-400/60 hover:text-white active:border-amber-400 active:bg-amber-500/20"
+                title="Tap or hold to turn right"
               >
                 Turn R ↻
               </button>
@@ -1242,7 +1538,7 @@ export function ThreeLowerGfViewer({
             <button
               type="button"
               onClick={() => sceneApiRef.current?.toggleNearestDoor()}
-              className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:border-amber-400 hover:bg-amber-500/20"
+              className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:border-amber-400 hover:bg-amber-500/20 active:bg-amber-500/30"
             >
               Toggle Door (E)
             </button>

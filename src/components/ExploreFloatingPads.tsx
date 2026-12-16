@@ -209,6 +209,11 @@ export function ExploreFloatingPads({
     if (!lookOpen && !moveOpen) stopMotion();
   }, [lookOpen, moveOpen, stopMotion]);
 
+  useEffect(() => {
+    window.addEventListener('blur', stopMotion);
+    return () => window.removeEventListener('blur', stopMotion);
+  }, [stopMotion]);
+
   // 1-Finger Look / Tilt Touchpad handlers
   const lookStickIdRef = useRef<number | null>(null);
   const updateLookStick = (clientX: number, clientY: number) => {
@@ -218,8 +223,8 @@ export function ExploreFloatingPads({
     const nx = Math.max(-1, Math.min(1, ((clientX - rect.left) / rect.width) * 2 - 1));
     const ny = Math.max(-1, Math.min(1, ((clientY - rect.top) / rect.height) * 2 - 1));
     setLookPuck({ x: nx, y: ny });
-    motionVectorRef.current.dHeading = -nx * 105;
-    motionVectorRef.current.dTilt = ny * 52;
+    motionVectorRef.current.dHeading = nx * 95;
+    motionVectorRef.current.dTilt = -ny * 46;
     onMotionActiveChange(true);
   };
 
@@ -395,7 +400,7 @@ export function ExploreFloatingPads({
             <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
-                onPointerDown={startZoomHold(-0.95)}
+                onPointerDown={startZoomHold(-1.15)}
                 onPointerUp={endZoomHold}
                 onPointerCancel={endZoomHold}
                 title="Hold to zoom in"
@@ -407,7 +412,7 @@ export function ExploreFloatingPads({
               </button>
               <button
                 type="button"
-                onPointerDown={startZoomHold(0.95)}
+                onPointerDown={startZoomHold(1.15)}
                 onPointerUp={endZoomHold}
                 onPointerCancel={endZoomHold}
                 title="Hold to zoom out"

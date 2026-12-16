@@ -5,31 +5,51 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import {
-  APARTMENT_DOORS,
   INTERIOR_PRESETS,
+  APARTMENT_DOORS,
   LAMP_POSITIONS,
   TIME_OF_DAY_PRESETS,
-  sunPos,
   type InteriorPresetKey,
   type TimeOfDayKey,
 } from '../data/barclayGeo';
+import { inspectAtNdc, type InspectSpecResult } from '../three/inspectSpecs';
 import {
   MeasureTool3D,
   type MeasureLockMode,
   type MeasureSnapshot,
+  type MeasureToolMode,
   type MeasureUnit,
 } from '../three/measureTool';
+import {
+  attachClipPlaneToRoot,
+  loadSavedMeasures,
+  resolveSolarAngleAndKey,
+  saveMeasures,
+} from '../three/viewerHelpers';
+import { InspectSpecCard } from './InspectSpecCard';
+import { InteriorMiniMap } from './InteriorMiniMap';
 import { MeasureHudOverlay } from './MeasureHudOverlay';
+import { SectionSunPanel } from './SectionSunPanel';
+
+const STORAGE_KEY_TWOBED_MEASURES = 'barclay_measures_twobed_v1';
 
 interface ThreeBarclayViewerProps {
   activePreset: InteriorPresetKey;
   presetNonce: number;
   walkMode: boolean;
   measureMode: boolean;
+  inspectMode: boolean;
+  sectionPanelOpen: boolean;
+  sectionHeightM: number | null;
+  solarHour: number | null;
   timeOfDay: TimeOfDayKey;
   isMobile: boolean;
   onWalkModeChange: (walk: boolean) => void;
   onMeasureModeChange: (measure: boolean) => void;
+  onInspectModeChange: (inspect: boolean) => void;
+  onSectionPanelOpenChange: (open: boolean) => void;
+  onSectionHeightChange: (heightM: number | null) => void;
+  onSolarHourChange: (hour: number | null) => void;
   onActivePresetChange?: (preset: InteriorPresetKey) => void;
 }
 
@@ -47,60 +67,94 @@ export function ThreeBarclayViewer({
   presetNonce,
   walkMode,
   measureMode,
+  inspectMode,
+  sectionPanelOpen,
+  sectionHeightM,
+  solarHour,
   timeOfDay,
   isMobile,
   onWalkModeChange,
   onMeasureModeChange,
+  onInspectModeChange,
+  onSectionPanelOpenChange,
+  onSectionHeightChange,
+  onSolarHourChange,
   onActivePresetChange,
 }: ThreeBarclayViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const joyRingRef = useRef<HTMLDivElement | null>(null);
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
   const labelDomMapRef = useRef<Map<string, HTMLElement>>(new Map());
+  const miniMapMarkerRef = useRef<SVGGElement | null>(null);
 
   const [loadMsg, setLoadMsg] = useState<string>('Loading Two Bed apartment…');
   const [loadPct, setLoadPct] = useState<number>(0);
   const [modelsReady, setModelsReady] = useState<boolean>(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [doorHint, setDoorHint] = useState<string | null>(null);
+  const [inspectSpec, setInspectSpec] = useState<InspectSpecResult | null>(null);
+  const [measureToolMode, setMeasureToolMode] = useState<MeasureToolMode>('distance');
   const [measureLockMode, setMeasureLockMode] = useState<MeasureLockMode>('free');
   const [measureUnit, setMeasureUnit] = useState<MeasureUnit>('m');
+  const [measureSnapCorners, setMeasureSnapCorners] = useState<boolean>(true);
   const [measureSnapshot, setMeasureSnapshot] = useState<MeasureSnapshot>({
+    toolMode: 'distance',
+    snapKind: null,
     hasPendingStart: false,
     pendingStart: null,
     livePreview: null,
+    liveAreaPreview: null,
     segments: [],
+    areas: [],
   });
 
   const callbacksRef = useRef({
     onWalkModeChange,
     onMeasureModeChange,
+    onInspectModeChange,
     onActivePresetChange,
   });
   callbacksRef.current = {
     onWalkModeChange,
     onMeasureModeChange,
+    onInspectModeChange,
     onActivePresetChange,
   };
   const timeOfDayRef = useRef<TimeOfDayKey>(timeOfDay);
   timeOfDayRef.current = timeOfDay;
+  const solarHourRef = useRef<number | null>(solarHour);
+  solarHourRef.current = solarHour;
+  const sectionHeightRef = useRef<number | null>(sectionHeightM);
+  sectionHeightRef.current = sectionHeightM;
   const measureModeRef = useRef<boolean>(measureMode);
   measureModeRef.current = measureMode;
+  const inspectModeRef = useRef<boolean>(inspectMode);
+  inspectModeRef.current = inspectMode;
+  const measureToolModeRef = useRef<MeasureToolMode>(measureToolMode);
+  measureToolModeRef.current = measureToolMode;
   const measureLockModeRef = useRef<MeasureLockMode>(measureLockMode);
   measureLockModeRef.current = measureLockMode;
+  const measureSnapCornersRef = useRef<boolean>(measureSnapCorners);
+  measureSnapCornersRef.current = measureSnapCorners;
 
   const joyVectorRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const turnRateRef = useRef<number>(0);
   const sceneApiRef = useRef<{
     applyInteriorPreset: (k: InteriorPresetKey) => void;
     setWalkMode: (on: boolean) => void;
-    applyTimeOfDay: (tod: TimeOfDayKey) => void;
+    applyTimeOfDay: (tod: TimeOfDayKey, customHour: number | null) => void;
+    setSectionHeight: (heightM: number | null) => void;
     turnBy: (yawDeltaRad: number) => void;
     toggleNearestDoor: () => void;
     pokeWalk: () => void;
     setMeasureEnabled: (on: boolean) => void;
+    setMeasureToolMode: (mode: MeasureToolMode) => void;
     setMeasureLockMode: (mode: MeasureLockMode) => void;
+    setMeasureSnapCorners: (snap: boolean) => void;
+    completeMeasureArea: () => void;
     undoMeasure: () => void;
     removeMeasureSegment: (id: string) => void;
+    removeMeasureArea: (id: string) => void;
     clearMeasures: () => void;
     syncMeasureLabels: () => void;
   } | null>(null);
@@ -167,6 +221,11 @@ export function ThreeBarclayViewer({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.84;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.localClippingEnabled = true;
+    const clipPlane = new THREE.Plane(
+      new THREE.Vector3(0, -1, 0),
+      sectionHeightRef.current ?? 20
+    );
     if (!isSoftwareGl) {
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -195,8 +254,9 @@ export function ThreeBarclayViewer({
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.minDistance = 1.2;
     controls.maxDistance = 32;
-    controls.rotateSpeed = 0.65;
-    controls.zoomSpeed = 0.9;
+    controls.rotateSpeed = 0.85;
+    controls.zoomSpeed = 1.1;
+    controls.panSpeed = 0.9;
     controls.addEventListener('change', requestRender);
 
     const hemi = new THREE.HemisphereLight(0xffdcb8, 0x8f7458, 0.44);
@@ -270,14 +330,25 @@ export function ThreeBarclayViewer({
     const collidableWalls: THREE.Object3D[] = [];
     let measureTargets: THREE.Object3D[] = [];
 
+    let hydrationComplete = false;
     const measureTool = new MeasureTool3D({
       onChange: (snap) => {
-        if (!disposed) setMeasureSnapshot(snap);
+        if (!disposed) {
+          setMeasureSnapshot(snap);
+          if (hydrationComplete) {
+            saveMeasures(STORAGE_KEY_TWOBED_MEASURES, measureTool.exportState());
+          }
+        }
       },
       onRequestRender: requestRender,
     });
     measureTool.setEnabled(measureModeRef.current);
+    measureTool.setToolMode(measureToolModeRef.current);
     measureTool.setLockMode(measureLockModeRef.current);
+    measureTool.setSnapCorners(measureSnapCornersRef.current);
+    const savedMeasures = loadSavedMeasures(STORAGE_KEY_TWOBED_MEASURES);
+    if (savedMeasures) measureTool.importState(savedMeasures);
+    hydrationComplete = true;
     scene.add(measureTool.group);
 
     const prepInterior = (root: THREE.Object3D) => {
@@ -581,11 +652,14 @@ export function ThreeBarclayViewer({
         }
       });
       measureTargets = scene.children.filter((obj) => obj !== measureTool.group);
+      for (const obj of measureTargets) {
+        attachClipPlaneToRoot(obj, clipPlane);
+      }
     };
 
-    const applyTimeOfDay = (todKey: TimeOfDayKey) => {
-      const tod = TIME_OF_DAY_PRESETS[todKey];
-      const [elevDeg, azimDeg] = sunPos(tod.hour);
+    const applyTimeOfDay = (todKey: TimeOfDayKey, customHour: number | null) => {
+      const { effectiveKey, elevDeg, azimDeg } = resolveSolarAngleAndKey(todKey, customHour);
+      const tod = TIME_OF_DAY_PRESETS[effectiveKey];
       const elev = (Math.max(8, elevDeg) * Math.PI) / 180;
       const azim = (azimDeg * Math.PI) / 180;
       const dist = 24;
@@ -611,8 +685,8 @@ export function ThreeBarclayViewer({
         pl.color.setHex(tod.pointColor);
         pl.intensity = tod.pointIntensity;
       }
-      const extLightIntensity = todKey === 'night' ? 18.0 : todKey === 'golden' ? 6.5 : 0;
-      const extEmissive = todKey === 'night' ? 3.8 : todKey === 'golden' ? 1.8 : 0;
+      const extLightIntensity = effectiveKey === 'night' ? 18.0 : effectiveKey === 'golden' ? 6.5 : 0;
+      const extEmissive = effectiveKey === 'night' ? 3.8 : effectiveKey === 'golden' ? 1.8 : 0;
       streetLampGlobeMat.emissiveIntensity = extEmissive;
       for (const sl of streetLights) {
         sl.intensity = extLightIntensity;
@@ -620,10 +694,12 @@ export function ThreeBarclayViewer({
       for (const bd of backdropMaterials) {
         bd.color
           .setHex(tod.backdropTint)
-          .multiplyScalar(todKey === 'night' ? 0.65 : todKey === 'golden' ? 0.78 : 0.82);
+          .multiplyScalar(effectiveKey === 'night' ? 0.65 : effectiveKey === 'golden' ? 0.78 : 0.82);
       }
       for (const art of artMaterials) {
-        art.color.setHex(todKey === 'night' ? 0x6e655c : todKey === 'golden' ? 0xb8a48c : 0xbab2a6);
+        art.color.setHex(
+          effectiveKey === 'night' ? 0x6e655c : effectiveKey === 'golden' ? 0xb8a48c : 0xbab2a6
+        );
       }
       requestRender();
     };
@@ -638,7 +714,7 @@ export function ThreeBarclayViewer({
         if (disposed) return;
         scene.add(gltf.scene);
         prepInterior(gltf.scene);
-        applyTimeOfDay(timeOfDayRef.current);
+        applyTimeOfDay(timeOfDayRef.current, solarHourRef.current);
         setLoadPct(100);
         setModelsReady(true);
         setLoadMsg('');
@@ -724,7 +800,7 @@ export function ThreeBarclayViewer({
 
       if (k === 'interior') {
         exitFP(true);
-        flyTo(v, 950, () => {
+        flyTo(v, 650, () => {
           controls.enabled = true;
           controls.update();
         });
@@ -742,22 +818,26 @@ export function ThreeBarclayViewer({
           f: v.f,
         };
         fp = false;
-        flyTo(mid, 420, () => {
-          flyTo(v, 760, () => enterFP(true));
+        flyTo(mid, 280, () => {
+          flyTo(v, 500, () => enterFP(true));
         });
       } else {
-        flyTo(v, 950, () => enterFP(true));
+        flyTo(v, 650, () => enterFP(true));
       }
     };
 
     const setWalkModeImperative = (wantWalk: boolean) => {
+      const isOverview = currentPreset === 'interior';
+      // Do not clobber an in-flight preset transition fired alongside state sync
+      if (flying && ((wantWalk && !isOverview) || (!wantWalk && isOverview))) {
+        return;
+      }
       if (wantWalk === fp && !flying) return;
       if (wantWalk) {
-        // Walk from current room or fly cleanly into Living Room first
-        if (currentPreset === 'interior' || camera.position.y > 2.8) {
+        if (isOverview || camera.position.y > 2.8) {
           currentPreset = 'i_living';
           callbacksRef.current.onActivePresetChange?.('i_living');
-          flyTo(INTERIOR_PRESETS.i_living, 950, () => enterFP(true));
+          flyTo(INTERIOR_PRESETS.i_living, 650, () => enterFP(true));
         } else {
           enterFP(true);
         }
@@ -765,7 +845,7 @@ export function ThreeBarclayViewer({
         currentPreset = 'interior';
         callbacksRef.current.onActivePresetChange?.('interior');
         exitFP(true);
-        flyTo(INTERIOR_PRESETS.interior, 950, () => {
+        flyTo(INTERIOR_PRESETS.interior, 650, () => {
           controls.enabled = true;
           controls.update();
         });
@@ -804,23 +884,32 @@ export function ThreeBarclayViewer({
     const colRay = new THREE.Raycaster();
     const rayOrigin = new THREE.Vector3();
     const rayDir = new THREE.Vector3();
+    const closedDoorMeshCache: THREE.Object3D[] = [];
+    const hasSolidHit = (hits: THREE.Intersection[]): boolean => {
+      for (let i = 0; i < hits.length; i++) {
+        const mat = !Array.isArray((hits[i].object as THREE.Mesh).material)
+          ? ((hits[i].object as THREE.Mesh).material as THREE.Material)
+          : null;
+        if (!mat || mat.opacity !== 0.14) return true;
+      }
+      return false;
+    };
     const blocked = (dx: number, dz: number): boolean => {
       const len = Math.hypot(dx, dz);
       if (len < 1e-5) return false;
       rayDir.set(dx / len, 0, dz / len);
-      const targets = collidableWalls.concat(carvedDoors.map((d) => d.mesh));
+      closedDoorMeshCache.length = 0;
+      for (let i = 0; i < carvedDoors.length; i++) {
+        if (!carvedDoors[i].open) closedDoorMeshCache.push(carvedDoors[i].mesh);
+      }
       for (const hY of [0.5, 1.2]) {
         rayOrigin.set(camera.position.x, hY, camera.position.z);
         colRay.set(rayOrigin, rayDir);
-        colRay.far = len + 0.28;
-        const hits = colRay.intersectObjects(targets, false);
+        colRay.far = len + 0.22;
+        if (hasSolidHit(colRay.intersectObjects(collidableWalls, false))) return true;
         if (
-          hits.some((hit) => {
-            const mat = !Array.isArray((hit.object as THREE.Mesh).material)
-              ? ((hit.object as THREE.Mesh).material as THREE.Material)
-              : null;
-            return !mat || mat.opacity !== 0.14;
-          })
+          closedDoorMeshCache.length > 0 &&
+          hasSolidHit(colRay.intersectObjects(closedDoorMeshCache, false))
         ) {
           return true;
         }
@@ -834,13 +923,21 @@ export function ThreeBarclayViewer({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       keys[e.code] = true;
-      if (e.code === 'KeyE' && fp && !measureModeRef.current) {
+      if (e.code === 'KeyE' && fp && !measureModeRef.current && !inspectModeRef.current) {
         toggleDoorAt(0, 0, 2.8);
       } else if (e.code === 'KeyM') {
         callbacksRef.current.onMeasureModeChange(!measureModeRef.current);
-      } else if (e.code === 'Escape' && measureModeRef.current) {
-        if (!measureTool.cancelActive()) {
-          measureTool.undoLast();
+      } else if (e.code === 'KeyI') {
+        callbacksRef.current.onInspectModeChange(!inspectModeRef.current);
+      } else if (e.code === 'Enter' && measureModeRef.current && measureToolModeRef.current === 'area') {
+        measureTool.completeAreaPolygon();
+      } else if (e.code === 'Escape') {
+        if (measureModeRef.current) {
+          if (!measureTool.cancelActive()) {
+            measureTool.undoLast();
+          }
+        } else if (inspectModeRef.current) {
+          callbacksRef.current.onInspectModeChange(false);
         }
       }
       if (fp) requestRender();
@@ -848,8 +945,14 @@ export function ThreeBarclayViewer({
     const onKeyUp = (e: KeyboardEvent) => {
       keys[e.code] = false;
     };
+    const onWindowBlur = () => {
+      for (const k of Object.keys(keys)) keys[k] = false;
+      turnRateRef.current = 0;
+      joyVectorRef.current = { x: 0, y: 0 };
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     // Drag-to-look & click-to-toggle doors / measure points & wheel/pinch zoom
     const fpPts = new Map<number, [number, number]>();
@@ -892,7 +995,7 @@ export function ThreeBarclayViewer({
       if (!fp || !fpPts.has(e.pointerId)) return;
       const prev = fpPts.get(e.pointerId)!;
       if (fpPts.size === 1) {
-        const s = (0.0045 * camera.fov) / 70;
+        const s = (0.0062 * camera.fov) / 70;
         yaw += (e.clientX - prev[0]) * s;
         pitch = Math.max(-1.32, Math.min(1.32, pitch + (e.clientY - prev[1]) * s));
         camera.rotation.set(pitch, yaw, 0, 'YXZ');
@@ -917,6 +1020,15 @@ export function ThreeBarclayViewer({
           const ndcY = -((e.clientY - r.top) / r.height) * 2 + 1;
           if (measureModeRef.current && measureTargets.length) {
             measureTool.handleClick(ndcX, ndcY, camera, measureTargets, true);
+          } else if (inspectModeRef.current && measureTargets.length) {
+            const spec = inspectAtNdc({
+              space: 'interior',
+              ndcX,
+              ndcY,
+              camera,
+              targets: measureTargets,
+            });
+            setInspectSpec(spec);
           } else {
             toggleDoorAt(ndcX, ndcY, fp ? 3.5 : 40);
           }
@@ -978,12 +1090,16 @@ export function ThreeBarclayViewer({
       }
     }
 
-    applyTimeOfDay(timeOfDay);
+    applyTimeOfDay(timeOfDayRef.current, solarHourRef.current);
 
     sceneApiRef.current = {
       applyInteriorPreset,
       setWalkMode: setWalkModeImperative,
       applyTimeOfDay,
+      setSectionHeight: (heightM: number | null) => {
+        clipPlane.constant = heightM ?? 20;
+        requestRender();
+      },
       turnBy: (yawDeltaRad: number) => {
         if (!fp) return;
         yaw += yawDeltaRad;
@@ -999,14 +1115,26 @@ export function ThreeBarclayViewer({
       setMeasureEnabled: (on: boolean) => {
         measureTool.setEnabled(on);
       },
+      setMeasureToolMode: (mode: MeasureToolMode) => {
+        measureTool.setToolMode(mode);
+      },
       setMeasureLockMode: (mode: MeasureLockMode) => {
         measureTool.setLockMode(mode);
+      },
+      setMeasureSnapCorners: (snap: boolean) => {
+        measureTool.setSnapCorners(snap);
+      },
+      completeMeasureArea: () => {
+        measureTool.completeAreaPolygon();
       },
       undoMeasure: () => {
         measureTool.undoLast();
       },
       removeMeasureSegment: (id: string) => {
         measureTool.removeSegment(id);
+      },
+      removeMeasureArea: (id: string) => {
+        measureTool.removeArea(id);
       },
       clearMeasures: () => {
         measureTool.clearAll();
@@ -1024,6 +1152,9 @@ export function ThreeBarclayViewer({
     const fw = new THREE.Vector3();
     const rt = new THREE.Vector3();
     const mv = new THREE.Vector3();
+    const mapDir = new THREE.Vector3();
+    let velX = 0;
+    let velZ = 0;
     let prevTime = performance.now();
 
     const tick = (now: number) => {
@@ -1035,6 +1166,12 @@ export function ThreeBarclayViewer({
 
       if (!flying) {
         if (fp) {
+          if (turnRateRef.current !== 0) {
+            yaw += turnRateRef.current * dt;
+            camera.rotation.set(pitch, yaw, 0, 'YXZ');
+            keepLooping = true;
+          }
+
           camera.getWorldDirection(fw);
           fw.y = 0;
           fw.normalize();
@@ -1049,16 +1186,55 @@ export function ThreeBarclayViewer({
           const j = joyVectorRef.current;
           mv.addScaledVector(fw, -j.y).addScaledVector(rt, j.x);
 
-          const mag = Math.min(1, mv.length());
-          if (mag >= 0.05) {
-            mv.normalize().multiplyScalar(1.45 * dt * mag);
-            if (!blocked(mv.x, 0)) camera.position.x += mv.x;
-            if (!blocked(0, mv.z)) camera.position.z += mv.z;
+          const rawMag = Math.min(1, mv.length());
+          let targetVx = 0;
+          let targetVz = 0;
+          if (rawMag >= 0.04) {
+            const sprintMult = keys.ShiftLeft || keys.ShiftRight ? 1.48 : 1.0;
+            const easedMag = 0.32 + 0.68 * rawMag;
+            const speed = 2.25 * sprintMult * easedMag;
+            mv.normalize();
+            targetVx = mv.x * speed;
+            targetVz = mv.z * speed;
+          }
+
+          const accelLambda = rawMag >= 0.04 ? 18 : 14;
+          velX = THREE.MathUtils.damp(velX, targetVx, accelLambda, dt);
+          velZ = THREE.MathUtils.damp(velZ, targetVz, accelLambda, dt);
+
+          const speedSq = velX * velX + velZ * velZ;
+          if (speedSq > 0.0004) {
+            const stepX = velX * dt;
+            const stepZ = velZ * dt;
+            if (!blocked(stepX, 0)) {
+              camera.position.x += stepX;
+            } else if (!blocked(stepX * 0.45, 0)) {
+              camera.position.x += stepX * 0.45;
+              velX *= 0.4;
+            } else {
+              velX = 0;
+            }
+            if (!blocked(0, stepZ)) {
+              camera.position.z += stepZ;
+            } else if (!blocked(0, stepZ * 0.45)) {
+              camera.position.z += stepZ * 0.45;
+              velZ *= 0.4;
+            } else {
+              velZ = 0;
+            }
             keepLooping = true;
+          } else {
+            velX = 0;
+            velZ = 0;
           }
         } else if (controls.enabled && controls.enableDamping) {
+          velX = 0;
+          velZ = 0;
           if (controls.update()) keepLooping = true;
         }
+      } else {
+        velX = 0;
+        velZ = 0;
       }
 
       // Smoothly animate hinged interior doors
@@ -1073,7 +1249,11 @@ export function ThreeBarclayViewer({
       }
 
       if (ceilMesh) {
-        ceilMesh.visible = !(currentPreset === 'interior' || camera.position.y >= 2.95);
+        ceilMesh.visible = !(
+          currentPreset === 'interior' ||
+          camera.position.y >= 2.95 ||
+          sectionHeightRef.current !== null
+        );
       }
 
       renderer.render(scene, camera);
@@ -1083,6 +1263,20 @@ export function ThreeBarclayViewer({
         host.clientHeight,
         labelDomMapRef.current
       );
+
+      // Update live corner mini-map marker at 60fps without React re-renders
+      const markerEl = miniMapMarkerRef.current;
+      if (markerEl) {
+        camera.getWorldDirection(mapDir);
+        const mx = Math.max(-4.1, Math.min(4.2, fp ? camera.position.x : controls.target.x));
+        const mz = Math.max(-4.9, Math.min(4.9, fp ? camera.position.z : controls.target.z));
+        const deg = (Math.atan2(mapDir.x, -mapDir.z) * 180) / Math.PI;
+        markerEl.setAttribute(
+          'transform',
+          `translate(${mx.toFixed(2)}, ${mz.toFixed(2)}) rotate(${deg.toFixed(1)})`
+        );
+      }
+
       if (keepLooping) scheduleFrame();
     };
 
@@ -1101,6 +1295,7 @@ export function ThreeBarclayViewer({
       ro.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -1150,21 +1345,40 @@ export function ThreeBarclayViewer({
     sceneApiRef.current?.setWalkMode(walkMode);
   }, [walkMode]);
 
-  // Sync Time-of-Day lighting
+  // Sync Time-of-Day & custom solar hour
   useEffect(() => {
-    sceneApiRef.current?.applyTimeOfDay(timeOfDay);
-  }, [timeOfDay]);
+    sceneApiRef.current?.applyTimeOfDay(timeOfDay, solarHour);
+  }, [timeOfDay, solarHour]);
 
-  // Sync Measure mode & lock constraints
+  // Sync Section Cut elevation plane
+  useEffect(() => {
+    sceneApiRef.current?.setSectionHeight(sectionHeightM);
+  }, [sectionHeightM]);
+
+  // Clear stale inspect spec when leaving Inspect mode
+  useEffect(() => {
+    if (!inspectMode) setInspectSpec(null);
+  }, [inspectMode]);
+
+  // Sync Measure mode, tool mode, lock constraints, and corner snapping
   useEffect(() => {
     sceneApiRef.current?.setMeasureEnabled(measureMode);
     sceneApiRef.current?.syncMeasureLabels();
   }, [measureMode]);
 
   useEffect(() => {
+    sceneApiRef.current?.setMeasureToolMode(measureToolMode);
+    sceneApiRef.current?.syncMeasureLabels();
+  }, [measureToolMode]);
+
+  useEffect(() => {
     sceneApiRef.current?.setMeasureLockMode(measureLockMode);
     sceneApiRef.current?.syncMeasureLabels();
   }, [measureLockMode]);
+
+  useEffect(() => {
+    sceneApiRef.current?.setMeasureSnapCorners(measureSnapCorners);
+  }, [measureSnapCorners]);
 
   useEffect(() => {
     sceneApiRef.current?.syncMeasureLabels();
@@ -1176,6 +1390,7 @@ export function ThreeBarclayViewer({
     const knob = joyKnobRef.current;
     if (!ring || !knob || !walkMode) {
       joyVectorRef.current = { x: 0, y: 0 };
+      turnRateRef.current = 0;
       return;
     }
 
@@ -1244,7 +1459,7 @@ export function ThreeBarclayViewer({
     <div className="relative h-full w-full overflow-hidden bg-zinc-950">
       <div
         ref={containerRef}
-        className={`h-full w-full ${measureMode ? 'cursor-crosshair' : ''}`}
+        className={`h-full w-full ${measureMode ? 'cursor-crosshair' : inspectMode ? 'cursor-help' : ''}`}
       />
 
       {!modelsReady && (
@@ -1261,25 +1476,69 @@ export function ThreeBarclayViewer({
         </div>
       )}
 
-      {/* Interactive Point-to-Point Measurement Overlay */}
+      {/* Interactive Point-to-Point & Area Measurement Overlay */}
       {modelsReady && (
         <MeasureHudOverlay
           measureMode={measureMode}
+          toolMode={measureToolMode}
           lockMode={measureLockMode}
           unit={measureUnit}
+          snapCorners={measureSnapCorners}
           snapshot={measureSnapshot}
           labelDomMapRef={labelDomMapRef}
+          onToolModeChange={setMeasureToolMode}
           onLockModeChange={setMeasureLockMode}
           onUnitChange={setMeasureUnit}
+          onSnapCornersChange={setMeasureSnapCorners}
+          onCompleteArea={() => sceneApiRef.current?.completeMeasureArea()}
           onUndo={() => sceneApiRef.current?.undoMeasure()}
           onClearAll={() => sceneApiRef.current?.clearMeasures()}
           onRemoveSegment={(id) => sceneApiRef.current?.removeMeasureSegment(id)}
+          onRemoveArea={(id) => sceneApiRef.current?.removeMeasureArea(id)}
           onExitMeasure={() => onMeasureModeChange(false)}
         />
       )}
 
+      {/* Architectural Click-to-Inspect Card */}
+      {modelsReady && (
+        <InspectSpecCard
+          inspectMode={inspectMode}
+          spec={inspectSpec}
+          onClearSpec={() => setInspectSpec(null)}
+          onExitInspect={() => onInspectModeChange(false)}
+        />
+      )}
+
+      {/* 3D Section Cut & Solar Daylight Study Panel */}
+      {modelsReady && (
+        <SectionSunPanel
+          open={sectionPanelOpen}
+          minCutM={0.35}
+          maxCutM={2.8}
+          sectionHeightM={sectionHeightM}
+          solarHour={solarHour}
+          timeOfDay={timeOfDay}
+          onSectionHeightChange={onSectionHeightChange}
+          onSolarHourChange={onSolarHourChange}
+          onClose={() => onSectionPanelOpenChange(false)}
+        />
+      )}
+
+      {/* Live Corner Mini-Map */}
+      {modelsReady && (
+        <InteriorMiniMap
+          space="interior"
+          activePreset={activePreset}
+          markerDomRef={miniMapMarkerRef}
+          onSelectTwoBedPreset={(preset) => {
+            onActivePresetChange?.(preset);
+            sceneApiRef.current?.applyInteriorPreset(preset);
+          }}
+        />
+      )}
+
       {/* Subtle walk guidance bar */}
-      {walkMode && modelsReady && !measureMode && (
+      {walkMode && modelsReady && !measureMode && !inspectMode && (
         <div className="pointer-events-none absolute top-4 left-1/2 z-10 -translate-x-1/2 border border-zinc-800 bg-zinc-950/90 px-3.5 py-1.5 text-[11px] text-zinc-300 shadow-lg">
           Drag to look around · WASD / Joystick to walk · Click a door or press E to open/close
         </div>
@@ -1294,16 +1553,18 @@ export function ThreeBarclayViewer({
 
       {/* Virtual Joystick + Quick Look/Door Controls in Walk Mode */}
       {walkMode && modelsReady && (
-        <div className="pointer-events-auto absolute bottom-28 left-4 z-20 flex items-end gap-3 sm:bottom-24 sm:left-5">
+        <div className="pointer-events-auto absolute bottom-28 left-4 z-20 flex items-end gap-2.5 sm:bottom-24 sm:left-5">
           <div
             ref={joyRingRef}
             aria-label="Walk joystick"
-            className="relative flex h-24 w-24 touch-none items-center justify-center rounded-full border border-zinc-600/80 bg-zinc-950/75 shadow-xl select-none"
+            className="relative flex h-24 w-24 touch-none items-center justify-center rounded-full border border-zinc-600/90 bg-zinc-950/85 shadow-xl select-none"
           >
+            <div className="pointer-events-none absolute top-1/2 right-2.5 left-2.5 h-px bg-zinc-800" />
+            <div className="pointer-events-none absolute top-2.5 bottom-2.5 left-1/2 w-px bg-zinc-800" />
             <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-zinc-700/70" />
             <div
               ref={joyKnobRef}
-              className="pointer-events-none h-9 w-9 rounded-full border border-amber-300/80 bg-amber-500/80 shadow-md"
+              className="pointer-events-none h-9 w-9 rounded-full border border-amber-300/90 bg-amber-500/85 shadow-md"
             />
           </div>
 
@@ -1311,17 +1572,51 @@ export function ThreeBarclayViewer({
             <div className="flex gap-1">
               <button
                 type="button"
-                onClick={() => sceneApiRef.current?.turnBy(0.35)}
-                className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-amber-400/60 hover:text-white"
-                title="Turn left"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.currentTarget.dataset.downAt = String(performance.now());
+                  turnRateRef.current = 2.15;
+                  sceneApiRef.current?.pokeWalk();
+                }}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const heldMs = performance.now() - Number(e.currentTarget.dataset.downAt || 0);
+                  turnRateRef.current = 0;
+                  if (heldMs < 160) sceneApiRef.current?.turnBy(0.32);
+                }}
+                onPointerCancel={() => {
+                  turnRateRef.current = 0;
+                }}
+                className="touch-none border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 select-none hover:border-amber-400/60 hover:text-white active:border-amber-400 active:bg-amber-500/20"
+                title="Tap or hold to turn left"
               >
                 ↺ Turn L
               </button>
               <button
                 type="button"
-                onClick={() => sceneApiRef.current?.turnBy(-0.35)}
-                className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-amber-400/60 hover:text-white"
-                title="Turn right"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  e.currentTarget.dataset.downAt = String(performance.now());
+                  turnRateRef.current = -2.15;
+                  sceneApiRef.current?.pokeWalk();
+                }}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const heldMs = performance.now() - Number(e.currentTarget.dataset.downAt || 0);
+                  turnRateRef.current = 0;
+                  if (heldMs < 160) sceneApiRef.current?.turnBy(-0.32);
+                }}
+                onPointerCancel={() => {
+                  turnRateRef.current = 0;
+                }}
+                className="touch-none border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 select-none hover:border-amber-400/60 hover:text-white active:border-amber-400 active:bg-amber-500/20"
+                title="Tap or hold to turn right"
               >
                 Turn R ↻
               </button>
@@ -1329,7 +1624,7 @@ export function ThreeBarclayViewer({
             <button
               type="button"
               onClick={() => sceneApiRef.current?.toggleNearestDoor()}
-              className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:border-amber-400 hover:bg-amber-500/20"
+              className="border border-zinc-700 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:border-amber-400 hover:bg-amber-500/20 active:bg-amber-500/30"
             >
               Toggle Door (E)
             </button>

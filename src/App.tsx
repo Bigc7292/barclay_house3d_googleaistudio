@@ -23,6 +23,9 @@ import {
   Pause,
   Play,
   Ruler,
+  Scissors,
+  Search,
+  Share2,
   ShoppingBasket,
   Sun,
   Sunrise,
@@ -41,9 +44,11 @@ import { InternalSpacesDrawer } from './components/InternalSpacesDrawer';
 import { LowerGfPlanModal } from './components/LowerGfPlanModal';
 import { ThreeBarclayViewer } from './components/ThreeBarclayViewer';
 import { ThreeLowerGfViewer } from './components/ThreeLowerGfViewer';
+import { TwoBedPlanModal } from './components/TwoBedPlanModal';
 import {
   BARCLAY_ORIGIN,
   EXTERIOR_PRESETS,
+  INTERIOR_PRESETS,
   STUDENT_LANDMARKS,
   TIME_OF_DAY_PRESETS,
   buildWalkWaypointsFromRoute,
@@ -54,6 +59,7 @@ import {
   type RouteTravelMode,
   type TimeOfDayKey,
 } from './data/barclayGeo';
+import { GUIDED_TOUR_STOPS } from './data/guidedTour';
 import {
   LOWER_GF_PRESETS,
   LOWER_GF_UNITS,
@@ -68,6 +74,93 @@ import {
 } from './data/interiorSpaces';
 
 type AppViewMode = 'map3d' | InteriorSpaceId;
+
+interface InitialUrlState {
+  viewMode: AppViewMode;
+  timeOfDay: TimeOfDayKey;
+  extPreset: ExteriorPresetKey;
+  intPreset: InteriorPresetKey;
+  walkMode: boolean;
+  lgfUnit: LowerGfUnitId;
+  lgfPreset: LowerGfPresetKey;
+  lgfWalkMode: boolean;
+  showWallTypes: boolean;
+  sectionHeightM: number | null;
+  solarHour: number | null;
+}
+
+function parseInitialUrlState(): InitialUrlState {
+  const defaults: InitialUrlState = {
+    viewMode: 'map3d',
+    timeOfDay: 'noon',
+    extPreset: 'street',
+    intPreset: 'interior',
+    walkMode: false,
+    lgfUnit: 'all',
+    lgfPreset: 'lgf_all',
+    lgfWalkMode: false,
+    showWallTypes: false,
+    sectionHeightM: null,
+    solarHour: null,
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const space = q.get('space');
+    if (space === 'map3d' || space === 'interior' || space === 'lowergf') {
+      defaults.viewMode = space;
+    }
+    const tod = q.get('tod') as TimeOfDayKey | null;
+    if (tod && tod in TIME_OF_DAY_PRESETS) {
+      defaults.timeOfDay = tod;
+    }
+    const preset = q.get('preset');
+    if (defaults.viewMode === 'map3d' && preset && preset in EXTERIOR_PRESETS) {
+      defaults.extPreset = preset as ExteriorPresetKey;
+    } else if (defaults.viewMode === 'interior' && preset && preset in INTERIOR_PRESETS) {
+      defaults.intPreset = preset as InteriorPresetKey;
+      defaults.walkMode = preset !== 'interior';
+    } else if (defaults.viewMode === 'lowergf' && preset && preset in LOWER_GF_PRESETS) {
+      const pKey = preset as LowerGfPresetKey;
+      defaults.lgfPreset = pKey;
+      defaults.lgfUnit = LOWER_GF_PRESETS[pKey].unit;
+      defaults.lgfWalkMode =
+        pKey !== 'lgf_all' &&
+        pKey !== 'g13_overview' &&
+        pKey !== 'g12_overview' &&
+        pKey !== 'g11_overview';
+    }
+    const unit = q.get('unit') as LowerGfUnitId | null;
+    if (unit && (unit === 'all' || unit === 'g13' || unit === 'g12' || unit === 'g11')) {
+      defaults.lgfUnit = unit;
+    }
+    const walk = q.get('walk');
+    if (walk === '1' || walk === '0') {
+      if (defaults.viewMode === 'interior') defaults.walkMode = walk === '1';
+      if (defaults.viewMode === 'lowergf') defaults.lgfWalkMode = walk === '1';
+    }
+    if (q.get('walls') === '1') {
+      defaults.showWallTypes = true;
+    }
+    const cutStr = q.get('cut');
+    if (cutStr !== null) {
+      const n = Number(cutStr);
+      if (Number.isFinite(n) && n >= -0.5 && n <= 3.2) {
+        defaults.sectionHeightM = n;
+      }
+    }
+    const sunStr = q.get('sun');
+    if (sunStr !== null) {
+      const h = Number(sunStr);
+      if (Number.isFinite(h) && h >= 6 && h <= 23) {
+        defaults.solarHour = h;
+      }
+    }
+  } catch {
+    // Ignore malformed query string
+  }
+  return defaults;
+}
 
 function detectMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -112,23 +205,42 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
-  const [viewMode, setViewMode] = useState<AppViewMode>('map3d');
-  const [lastInteriorSpace, setLastInteriorSpace] = useState<InteriorSpaceId>('interior');
+  const initialUrlState = useMemo(() => parseInitialUrlState(), []);
+
+  const [viewMode, setViewMode] = useState<AppViewMode>(initialUrlState.viewMode);
+  const [lastInteriorSpace, setLastInteriorSpace] = useState<InteriorSpaceId>(
+    initialUrlState.viewMode === 'map3d' ? 'interior' : initialUrlState.viewMode
+  );
   const [spacesDrawerOpen, setSpacesDrawerOpen] = useState(false);
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayKey>('noon');
-  const [extPreset, setExtPreset] = useState<ExteriorPresetKey>('street');
-  const [intPreset, setIntPreset] = useState<InteriorPresetKey>('interior');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayKey>(initialUrlState.timeOfDay);
+  const [extPreset, setExtPreset] = useState<ExteriorPresetKey>(initialUrlState.extPreset);
+  const [intPreset, setIntPreset] = useState<InteriorPresetKey>(initialUrlState.intPreset);
   const [presetNonce, setPresetNonce] = useState(0);
-  const [walkMode, setWalkMode] = useState(false);
+  const [walkMode, setWalkMode] = useState(initialUrlState.walkMode);
 
   // Lower Ground Floor (Howard & Seddon 12,982 / 4001 Rev A) state
-  const [lgfUnit, setLgfUnit] = useState<LowerGfUnitId>('all');
-  const [lgfPreset, setLgfPreset] = useState<LowerGfPresetKey>('lgf_all');
+  const [lgfUnit, setLgfUnit] = useState<LowerGfUnitId>(initialUrlState.lgfUnit);
+  const [lgfPreset, setLgfPreset] = useState<LowerGfPresetKey>(initialUrlState.lgfPreset);
   const [lgfPresetNonce, setLgfPresetNonce] = useState(0);
-  const [lgfWalkMode, setLgfWalkMode] = useState(false);
+  const [lgfWalkMode, setLgfWalkMode] = useState(initialUrlState.lgfWalkMode);
   const [measureMode, setMeasureMode] = useState(false);
-  const [showWallTypes, setShowWallTypes] = useState(false);
+  const [inspectMode, setInspectMode] = useState(false);
+  const [sectionPanelOpen, setSectionPanelOpen] = useState(
+    initialUrlState.sectionHeightM !== null || initialUrlState.solarHour !== null
+  );
+  const [sectionHeightM, setSectionHeightM] = useState<number | null>(
+    initialUrlState.sectionHeightM
+  );
+  const [solarHour, setSolarHour] = useState<number | null>(initialUrlState.solarHour);
+  const [showWallTypes, setShowWallTypes] = useState(initialUrlState.showWallTypes);
   const [lgfPlanOpen, setLgfPlanOpen] = useState(false);
+  const [twoBedPlanOpen, setTwoBedPlanOpen] = useState(false);
+
+  // Guided Building Tour & Share Toast state
+  const [tourActive, setTourActive] = useState(false);
+  const [tourPlaying, setTourPlaying] = useState(false);
+  const [tourStepIdx, setTourStepIdx] = useState(0);
+  const [shareCopied, setShareCopied] = useState(false);
 
   // Google Maps 3D state & Bird's-Eye Student Routes (Walk Mode / Drive Mode)
   const [mapStyleMode, setMapStyleMode] = useState<'hybrid' | 'satellite'>('hybrid');
@@ -392,11 +504,31 @@ export default function App() {
     [activeInteriorViewpoints, activeViewpointIdx, selectInteriorPreset, selectLgfPreset]
   );
 
+  const toggleMeasureMode = useCallback((next?: boolean) => {
+    setMeasureMode((prev) => {
+      const target = typeof next === 'boolean' ? next : !prev;
+      if (target) setInspectMode(false);
+      return target;
+    });
+  }, []);
+
+  const toggleInspectMode = useCallback((next?: boolean) => {
+    setInspectMode((prev) => {
+      const target = typeof next === 'boolean' ? next : !prev;
+      if (target) setMeasureMode(false);
+      return target;
+    });
+  }, []);
+
   const switchMode = useCallback((next: AppViewMode) => {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
     setSpacesDrawerOpen(false);
     setMeasureMode(false);
+    setInspectMode(false);
+    setSectionPanelOpen(false);
+    setSectionHeightM(null);
+    setSolarHour(null);
     setViewMode(next);
     if (next === 'interior') {
       setLastInteriorSpace('interior');
@@ -416,6 +548,9 @@ export default function App() {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
     setMeasureMode(false);
+    setInspectMode(false);
+    setTourActive(false);
+    setTourPlaying(false);
     setViewMode('interior');
     setLastInteriorSpace('interior');
     setIntPreset(presetKey);
@@ -428,6 +563,9 @@ export default function App() {
       setOrbitActive(false);
       setBirdsEyeFlyPlaying(false);
       setMeasureMode(false);
+      setInspectMode(false);
+      setTourActive(false);
+      setTourPlaying(false);
       setViewMode('lowergf');
       setLastInteriorSpace('lowergf');
       const preset = LOWER_GF_PRESETS[presetKey];
@@ -450,14 +588,129 @@ export default function App() {
     setOrbitActive(false);
     setBirdsEyeFlyPlaying(false);
     setMeasureMode(false);
+    setInspectMode(false);
     setViewMode(spaceId);
     setLastInteriorSpace(spaceId);
     if (spaceId === 'lowergf') {
       setLgfPlanOpen(true);
     } else {
-      setInfoOpen(true);
+      setTwoBedPlanOpen(true);
     }
   }, []);
+
+  const applyTourStop = useCallback((idx: number) => {
+    const stop = GUIDED_TOUR_STOPS[idx];
+    if (!stop) return;
+    setTourStepIdx(idx);
+    setMeasureMode(false);
+    setInspectMode(false);
+    setSpacesDrawerOpen(false);
+    setInfoOpen(false);
+    setGuideOpen(false);
+    setBirdsEyeFlyActive(false);
+    setBirdsEyeFlyPlaying(false);
+    setSelectedLandmarkId(null);
+
+    if (stop.viewMode === 'map3d') {
+      setViewMode('map3d');
+      setExtPreset(stop.extPreset ?? 'street');
+      setOrbitActive(false);
+      setPresetNonce((n) => n + 1);
+    } else if (stop.viewMode === 'lowergf') {
+      const pKey = stop.lgfPreset ?? 'lgf_all';
+      const isOverview =
+        pKey === 'lgf_all' ||
+        pKey === 'g13_overview' ||
+        pKey === 'g12_overview' ||
+        pKey === 'g11_overview';
+      setViewMode('lowergf');
+      setLastInteriorSpace('lowergf');
+      setLgfUnit(stop.lgfUnit ?? 'all');
+      setLgfPreset(pKey);
+      setLgfWalkMode(!isOverview);
+      setLgfPresetNonce((n) => n + 1);
+    } else {
+      const pKey = stop.intPreset ?? 'interior';
+      setViewMode('interior');
+      setLastInteriorSpace('interior');
+      setIntPreset(pKey);
+      setWalkMode(pKey !== 'interior');
+      setPresetNonce((n) => n + 1);
+    }
+  }, []);
+
+  const handleToggleTour = useCallback(() => {
+    if (!tourActive) {
+      setTourActive(true);
+      setTourPlaying(true);
+      applyTourStop(0);
+    } else {
+      setTourActive(false);
+      setTourPlaying(false);
+    }
+  }, [tourActive, applyTourStop]);
+
+  useEffect(() => {
+    if (!tourActive || !tourPlaying) return;
+    const stop = GUIDED_TOUR_STOPS[tourStepIdx];
+    const timer = window.setTimeout(() => {
+      if (tourStepIdx < GUIDED_TOUR_STOPS.length - 1) {
+        applyTourStop(tourStepIdx + 1);
+      } else {
+        setTourPlaying(false);
+      }
+    }, stop?.durationMs ?? 4000);
+    return () => window.clearTimeout(timer);
+  }, [tourActive, tourPlaying, tourStepIdx, applyTourStop]);
+
+  const handleCopyShareLink = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const q = url.searchParams;
+    q.set('space', viewMode);
+    q.set('tod', timeOfDay);
+    if (viewMode === 'map3d') {
+      q.set('preset', extPreset);
+      q.delete('unit');
+      q.delete('walk');
+      q.delete('walls');
+      q.delete('cut');
+      q.delete('sun');
+    } else if (viewMode === 'interior') {
+      q.set('preset', intPreset);
+      q.set('walk', walkMode ? '1' : '0');
+      q.delete('unit');
+      q.delete('walls');
+    } else {
+      q.set('unit', lgfUnit);
+      q.set('preset', lgfPreset);
+      q.set('walk', lgfWalkMode ? '1' : '0');
+      if (showWallTypes) q.set('walls', '1');
+      else q.delete('walls');
+    }
+    if (viewMode !== 'map3d') {
+      if (sectionHeightM !== null) q.set('cut', sectionHeightM.toFixed(2));
+      else q.delete('cut');
+      if (solarHour !== null) q.set('sun', solarHour.toFixed(2));
+      else q.delete('sun');
+    }
+    window.history.replaceState({}, '', url.toString());
+    navigator.clipboard?.writeText(url.toString()).catch(() => {});
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 2200);
+  }, [
+    viewMode,
+    timeOfDay,
+    extPreset,
+    intPreset,
+    walkMode,
+    lgfUnit,
+    lgfPreset,
+    lgfWalkMode,
+    showWallTypes,
+    sectionHeightM,
+    solarHour,
+  ]);
 
   const currentWaypoint =
     flyWaypoints[Math.max(0, Math.min(flyWaypoints.length - 1, birdsEyeFlyStep))] ?? null;
@@ -649,6 +902,34 @@ export default function App() {
 
           <button
             type="button"
+            onClick={handleToggleTour}
+            title={tourActive ? 'Stop guided building tour' : 'Start guided walkthrough tour'}
+            className={`hidden items-center gap-1 border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition md:flex ${
+              tourActive
+                ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+            }`}
+          >
+            {tourActive ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3 text-amber-400" />}
+            <span>{tourActive ? 'Tour On' : 'Tour'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            title="Copy shareable link to exact view & settings"
+            className={`flex h-7 items-center gap-1 border px-2 text-[11px] font-medium whitespace-nowrap transition sm:h-8 ${
+              shareCopied
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+            }`}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">{shareCopied ? 'Copied' : 'Share'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setSpacesDrawerOpen(false);
               setInfoOpen((v) => !v);
@@ -699,10 +980,18 @@ export default function App() {
             presetNonce={presetNonce}
             walkMode={walkMode}
             measureMode={measureMode}
+            inspectMode={inspectMode}
+            sectionPanelOpen={sectionPanelOpen}
+            sectionHeightM={sectionHeightM}
+            solarHour={solarHour}
             timeOfDay={timeOfDay}
             isMobile={isMobile}
             onWalkModeChange={setWalkMode}
-            onMeasureModeChange={setMeasureMode}
+            onMeasureModeChange={toggleMeasureMode}
+            onInspectModeChange={toggleInspectMode}
+            onSectionPanelOpenChange={setSectionPanelOpen}
+            onSectionHeightChange={setSectionHeightM}
+            onSolarHourChange={setSolarHour}
             onActivePresetChange={setIntPreset}
           />
         ) : (
@@ -711,11 +1000,19 @@ export default function App() {
             presetNonce={lgfPresetNonce}
             walkMode={lgfWalkMode}
             measureMode={measureMode}
+            inspectMode={inspectMode}
+            sectionPanelOpen={sectionPanelOpen}
+            sectionHeightM={sectionHeightM}
+            solarHour={solarHour}
             timeOfDay={timeOfDay}
             showWallTypes={showWallTypes}
             isMobile={isMobile}
             onWalkModeChange={setLgfWalkMode}
-            onMeasureModeChange={setMeasureMode}
+            onMeasureModeChange={toggleMeasureMode}
+            onInspectModeChange={toggleInspectMode}
+            onSectionPanelOpenChange={setSectionPanelOpen}
+            onSectionHeightChange={setSectionHeightM}
+            onSolarHourChange={setSolarHour}
             onActivePresetChange={setLgfPreset}
           />
         )}
@@ -1170,13 +1467,22 @@ export default function App() {
                 </p>
                 <div className="pt-1">
                   <div className="mb-1.5 text-[11px] font-medium text-zinc-400">
-                    Rightmove Floor Plan (Apt 02/03)
+                    Floor Plan (Click to Open Interactive CAD Sheet)
                   </div>
-                  <img
-                    src="/apt02_fp.png"
-                    alt="Barclay House Two Bed Apartment Floor Plan"
-                    className="w-full border border-zinc-800 bg-white p-1"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInfoOpen(false);
+                      setTwoBedPlanOpen(true);
+                    }}
+                    className="block w-full border border-zinc-800 bg-white p-1 transition hover:border-amber-400"
+                  >
+                    <img
+                      src="/apt02_fp.png"
+                      alt="Barclay House Two Bed Apartment Floor Plan"
+                      className="w-full"
+                    />
+                  </button>
                 </div>
               </div>
             )}
@@ -1206,6 +1512,70 @@ export default function App() {
             onSelectRoom={(presetKey) => selectLgfPreset(presetKey)}
             onClose={() => setLgfPlanOpen(false)}
           />
+        )}
+
+        {/* Interactive Two Bed Floor Plan & Area Schedule Modal */}
+        {viewMode === 'interior' && twoBedPlanOpen && (
+          <TwoBedPlanModal
+            activePreset={intPreset}
+            onSelectRoom={(presetKey) => selectInteriorPreset(presetKey)}
+            onClose={() => setTwoBedPlanOpen(false)}
+          />
+        )}
+
+        {/* Guided Building Tour Playback Bar */}
+        {tourActive && (
+          <div className="pointer-events-auto absolute top-3 left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 border border-amber-500/55 bg-zinc-950/95 px-3 py-1.5 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => applyTourStop(Math.max(0, tourStepIdx - 1))}
+              disabled={tourStepIdx === 0}
+              aria-label="Previous tour stop"
+              className="flex h-6 w-6 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-200 disabled:opacity-35"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setTourPlaying((p) => !p)}
+              aria-label={tourPlaying ? 'Pause guided tour' : 'Resume guided tour'}
+              className="flex h-6 w-6 items-center justify-center border border-amber-400 bg-amber-500 text-zinc-950"
+            >
+              {tourPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                applyTourStop((tourStepIdx + 1) % GUIDED_TOUR_STOPS.length)
+              }
+              aria-label="Next tour stop"
+              className="flex h-6 w-6 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-200"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <div className="min-w-0 px-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+                <span className="font-mono text-amber-300 tabular-nums">
+                  {tourStepIdx + 1}/{GUIDED_TOUR_STOPS.length}
+                </span>
+                <span className="truncate">{GUIDED_TOUR_STOPS[tourStepIdx]?.title}</span>
+              </div>
+              <div className="hidden truncate text-[10px] text-zinc-400 sm:block">
+                {GUIDED_TOUR_STOPS[tourStepIdx]?.subtitle}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTourActive(false);
+                setTourPlaying(false);
+              }}
+              aria-label="Exit guided tour"
+              className="flex h-6 w-6 items-center justify-center border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         )}
 
         {/* Collapsible Bottom Architectural Control Dock — shrinks to a compact tab bar when retracted */}
@@ -1309,9 +1679,9 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setMeasureMode((m) => !m)}
+                        onClick={() => toggleMeasureMode()}
                         aria-pressed={measureMode}
-                        title="Measure point-to-point distance & ceiling height (M)"
+                        title="Measure distances & room areas (M)"
                         className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
                           measureMode
                             ? 'border-amber-400 bg-amber-500 text-zinc-950'
@@ -1320,6 +1690,33 @@ export default function App() {
                       >
                         <Ruler className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">Measure</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleInspectMode()}
+                        aria-pressed={inspectMode}
+                        title="Inspect wall build-up, dimensions & specs (I)"
+                        className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
+                          inspectMode
+                            ? 'border-sky-400 bg-sky-500 text-zinc-950'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Inspect</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSectionPanelOpen((o) => !o)}
+                        aria-pressed={sectionPanelOpen || sectionHeightM !== null}
+                        title="3D Section Cut & Daylight Sun Study"
+                        className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
+                          sectionPanelOpen || sectionHeightM !== null
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
@@ -1346,9 +1743,9 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setMeasureMode((m) => !m)}
+                        onClick={() => toggleMeasureMode()}
                         aria-pressed={measureMode}
-                        title="Measure point-to-point distance & ceiling height (M)"
+                        title="Measure distances & room areas (M)"
                         className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
                           measureMode
                             ? 'border-amber-400 bg-amber-500 text-zinc-950'
@@ -1357,6 +1754,41 @@ export default function App() {
                       >
                         <Ruler className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">Measure</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleInspectMode()}
+                        aria-pressed={inspectMode}
+                        title="Inspect wall build-up, dimensions & specs (I)"
+                        className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
+                          inspectMode
+                            ? 'border-sky-400 bg-sky-500 text-zinc-950'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Inspect</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSectionPanelOpen((o) => !o)}
+                        aria-pressed={sectionPanelOpen || sectionHeightM !== null}
+                        title="3D Section Cut & Daylight Sun Study"
+                        className={`flex items-center gap-1 border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
+                          sectionPanelOpen || sectionHeightM !== null
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                        }`}
+                      >
+                        <Scissors className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTwoBedPlanOpen(true)}
+                        className="flex items-center gap-1 border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px] whitespace-nowrap text-zinc-200 hover:text-white"
+                      >
+                        <MapIcon className="h-3.5 w-3.5 text-amber-300" />
+                        <span>2D Plan</span>
                       </button>
                     </>
                   )}
@@ -1619,9 +2051,9 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMeasureMode((m) => !m)}
+                      onClick={() => toggleMeasureMode()}
                       aria-pressed={measureMode}
-                      title="Measure point-to-point distance & ceiling height (M)"
+                      title="Measure distances & room areas (M)"
                       className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
                         measureMode
                           ? 'border-amber-400 bg-amber-500 text-zinc-950'
@@ -1630,6 +2062,34 @@ export default function App() {
                     >
                       <Ruler className="h-3.5 w-3.5" />
                       <span>Measure</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleInspectMode()}
+                      aria-pressed={inspectMode}
+                      title="Inspect wall build-up, dimensions & specs (I)"
+                      className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                        inspectMode
+                          ? 'border-sky-400 bg-sky-500 text-zinc-950'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                      }`}
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                      <span>Inspect</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSectionPanelOpen((o) => !o)}
+                      aria-pressed={sectionPanelOpen || sectionHeightM !== null}
+                      title="3D Section Cut & Daylight Sun Study"
+                      className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                        sectionPanelOpen || sectionHeightM !== null
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                      }`}
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      <span>Cut &amp; Sun</span>
                     </button>
                     <button
                       type="button"
@@ -1674,9 +2134,9 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMeasureMode((m) => !m)}
+                      onClick={() => toggleMeasureMode()}
                       aria-pressed={measureMode}
-                      title="Measure point-to-point distance & ceiling height (M)"
+                      title="Measure distances & room areas (M)"
                       className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
                         measureMode
                           ? 'border-amber-400 bg-amber-500 text-zinc-950'
@@ -1688,10 +2148,38 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setInfoOpen((v) => !v)}
+                      onClick={() => toggleInspectMode()}
+                      aria-pressed={inspectMode}
+                      title="Inspect wall build-up, dimensions & specs (I)"
+                      className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                        inspectMode
+                          ? 'border-sky-400 bg-sky-500 text-zinc-950'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                      }`}
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                      <span>Inspect</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSectionPanelOpen((o) => !o)}
+                      aria-pressed={sectionPanelOpen || sectionHeightM !== null}
+                      title="3D Section Cut & Daylight Sun Study"
+                      className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                        sectionPanelOpen || sectionHeightM !== null
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:text-white'
+                      }`}
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      <span>Cut &amp; Sun</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTwoBedPlanOpen(true)}
                       className="border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs whitespace-nowrap text-zinc-200 hover:border-zinc-700"
                     >
-                      Floor Plan
+                      2D Plan &amp; Schedule
                     </button>
                     <button
                       type="button"
