@@ -1,0 +1,16 @@
+Credit lines for Furniture (CC BY 4.0). Copy the lines for the models you use.
+
+"Three-Seat Sofa" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Armchair" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Dining Table" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Dining Chair" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Double Bed" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Bookshelf" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Office Desk" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Office Chair" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Wardrobe" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Floor Lamp" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Coffee Table" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+
+If you use the whole pack, one line is enough:
+"Furniture" by vinish.dev (https://vinish.dev/free-3d-models/furniture/), CC BY 4.0

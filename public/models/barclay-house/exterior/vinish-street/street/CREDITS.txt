@@ -1,0 +1,25 @@
+Credit lines for Street Props (CC BY 4.0). Copy the lines for the models you use.
+
+"Bus Stop" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Wheelie Bin" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Dumpster" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Litter Bin" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Parking Meter" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Stop Sign" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Yield Sign" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Speed Limit Sign" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Street Name Sign" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Road Works Sign" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Road Barrier" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Street Bollard" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Bike Rack" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Bicycle" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Kick Scooter" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Vending Machine" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Food Cart" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Utility Pole" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Billboard" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+"Manhole Cover" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0
+
+If you use the whole pack, one line is enough:
+"Street Props" by vinish.dev (https://vinish.dev/free-3d-models/street-props/), CC BY 4.0
