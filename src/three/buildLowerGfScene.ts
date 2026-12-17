@@ -13,6 +13,13 @@ import {
   type WallTypeId,
 } from '../data/lowerGfPlan';
 import {
+  LOWER_GF_CORE_REPLACEMENTS,
+  LOWER_GF_EXTERIOR_PLACEMENTS,
+  LOWER_GF_EXTRA_PLACEMENTS,
+  MASTER_ASSET_CATALOG,
+} from '../data/furnishingManifest';
+import { disposeMirrorReflectors, mountFurnishingSlot } from './barclayAssetLoader';
+import {
   createArtCanvasTexture,
   createCanalNormalTexture,
   createContactShadowTexture,
@@ -59,9 +66,20 @@ export function buildLowerGfScene(options: {
   isMobile: boolean;
   isSoftwareGl: boolean;
   maxAnisotropy: number;
+  clipPlane?: THREE.Plane;
   onTextureLoad?: () => void;
+  onAsyncAssetLoaded?: () => void;
+  isDisposed?: () => boolean;
 }): LowerGfSceneResources {
-  const { isMobile, isSoftwareGl, maxAnisotropy, onTextureLoad } = options;
+  const {
+    isMobile,
+    isSoftwareGl,
+    maxAnisotropy,
+    clipPlane,
+    onTextureLoad,
+    onAsyncAssetLoaded,
+    isDisposed,
+  } = options;
   const root = new THREE.Group();
   root.name = 'LowerGroundFloor_CAD';
 
@@ -1403,6 +1421,7 @@ export function buildLowerGfScene(options: {
   }
 
   // Framed architectural wall art above select solid interior furniture walls
+  const procWallArtByPlacementId = new Map<string, THREE.Group>();
   const mountWallArt = (
     x: number,
     y: number,
@@ -1410,7 +1429,8 @@ export function buildLowerGfScene(options: {
     rotY: number,
     w: number,
     h: number,
-    variant: 0 | 1 | 2
+    variant: 0 | 1 | 2,
+    placementId: string
   ) => {
     const artGroup = new THREE.Group();
     artGroup.position.set(x, y, z);
@@ -1422,10 +1442,11 @@ export function buildLowerGfScene(options: {
     canvas.position.z = 0.014;
     artGroup.add(canvas);
     root.add(artGroup);
+    procWallArtByPlacementId.set(placementId, artGroup);
   };
-  mountWallArt(-8.58, 0.78, 4.645, Math.PI, 0.72, 0.85, 0);
-  mountWallArt(4.155, 0.78, -0.587, -1.415, 0.72, 0.85, 1);
-  mountWallArt(9.73, 0.78, -1.89, -1.307, 0.72, 0.85, 2);
+  mountWallArt(-8.58, 0.78, 4.645, Math.PI, 0.72, 0.85, 0, 'g13_bed1_art');
+  mountWallArt(4.155, 0.78, -0.587, -1.415, 0.72, 0.85, 1, 'g12_art_primary');
+  mountWallArt(9.73, 0.78, -1.89, -1.307, 0.72, 0.85, 2, 'g11_art_primary');
 
   // ─── 4. HINGED DOORS WITH ROSE ESCUTCHEONS & CYLINDRICAL LEVERS ───
   for (const d of LOWER_GF_DOORS) {
@@ -1941,93 +1962,215 @@ export function buildLowerGfScene(options: {
         const variant = f.variant ?? 'full';
         addShadow(len + 0.08, 0.72);
 
-        const sinkX = variant === 'full' ? -len * 0.24 : 0;
+        const halfLen = len / 2;
+        const openSlots = f.openSlots ?? [];
+        const hasFullOpenSlot = openSlots.some((s) => s.mode === 'full');
+        const sinkX = f.sinkLocalX ?? (variant === 'full' ? -len * 0.24 : 0);
         const hobX = variant === 'full' ? len * 0.24 : 0;
         const hasSink = variant === 'full' || variant === 'sink_only';
 
-        // Carcass core (lowered to 0.70 when sink present so recessed stainless bowl sits in real cavity)
-        addPart(
-          createBevelBoxGeo(len, hasSink ? 0.6 : 0.76, 0.59, 0.008, 0.004),
-          kitchenCabMat,
-          0,
-          hasSink ? 0.4 : 0.48,
-          -0.01,
-          f.collidable
-        );
-        // Side end cheeks + recessed kickboard
-        for (const sx of [-len / 2 + 0.012, len / 2 - 0.012]) {
-          addPart(new THREE.BoxGeometry(0.022, 0.76, 0.61), kitchenCabMat, sx, 0.48, 0);
+        const subtractOpenSlots = (
+          slots: ReadonlyArray<{ lx: number; width: number }>
+        ): Array<[number, number]> => {
+          let spans: Array<[number, number]> = [[-halfLen, halfLen]];
+          for (const sl of slots) {
+            const cutA = Math.max(-halfLen, sl.lx - sl.width / 2);
+            const cutB = Math.min(halfLen, sl.lx + sl.width / 2);
+            const next: Array<[number, number]> = [];
+            for (const [a, b] of spans) {
+              if (cutB <= a + 0.005 || cutA >= b - 0.005) {
+                next.push([a, b]);
+              } else {
+                if (cutA - a >= 0.04) next.push([a, cutA]);
+                if (b - cutB >= 0.04) next.push([cutB, b]);
+              }
+            }
+            spans = next;
+          }
+          return spans;
+        };
+
+        const baseSpans = subtractOpenSlots(openSlots);
+        const topSpans = subtractOpenSlots(openSlots.filter((s) => s.mode === 'full'));
+
+        // Base carcass, end cheeks, recessed kickboard & bevelled doors only in non-open spans
+        for (const [sa, sb] of baseSpans) {
+          const segLen = sb - sa;
+          const segCx = (sa + sb) / 2;
+          const segHasSink = hasSink && sa <= sinkX - 0.24 && sb >= sinkX + 0.24;
+
+          addPart(
+            createBevelBoxGeo(segLen, segHasSink ? 0.6 : 0.76, 0.59, 0.008, 0.004),
+            kitchenCabMat,
+            segCx,
+            segHasSink ? 0.4 : 0.48,
+            -0.01,
+            f.collidable
+          );
+          if (segLen >= 0.08) {
+            for (const sx of [sa + 0.012, sb - 0.012]) {
+              addPart(new THREE.BoxGeometry(0.022, 0.76, 0.61), kitchenCabMat, sx, 0.48, 0);
+            }
+            addPart(
+              new THREE.BoxGeometry(Math.max(0.06, segLen - 0.02), 0.1, 0.54),
+              windowFrameMat,
+              segCx,
+              0.05,
+              -0.02
+            );
+          }
+          if (segLen >= 0.26) {
+            const doorCount = Math.max(1, Math.round(segLen / 0.52));
+            const doorW = (segLen - 0.03) / doorCount - 0.008;
+            for (let di = 0; di < doorCount; di++) {
+              const dx = sa + 0.015 + (di + 0.5) * ((segLen - 0.03) / doorCount);
+              addPart(
+                createBevelBoxGeo(doorW, 0.74, 0.022, 0.005, 0.003),
+                kitchenDoorMat,
+                dx,
+                0.48,
+                0.305
+              );
+              addPart(
+                new THREE.BoxGeometry(Math.min(0.11, doorW * 0.55), 0.012, 0.016),
+                brassAccentMat,
+                dx,
+                0.825,
+                0.316
+              );
+            }
+          }
         }
-        addPart(new THREE.BoxGeometry(Math.max(0.2, len - 0.02), 0.1, 0.54), windowFrameMat, 0, 0.05, -0.02);
 
-        // Individual bevelled cabinet door fronts with dark shadow gaps + brass edge pulls
-        const doorCount = Math.max(2, Math.round(len / 0.52));
-        const doorW = (len - 0.05) / doorCount - 0.008;
-        for (let di = 0; di < doorCount; di++) {
-          const dx = -len / 2 + 0.025 + (di + 0.5) * ((len - 0.05) / doorCount);
-          addPart(createBevelBoxGeo(doorW, 0.74, 0.022, 0.005, 0.003), kitchenDoorMat, dx, 0.48, 0.305);
-          addPart(new THREE.BoxGeometry(0.11, 0.012, 0.016), brassAccentMat, dx, 0.825, 0.316);
-        }
+        // Worktops, recessed sink cutout, upstand, upper cabinets & under-cabinet LED strip
+        // (Bridges cleanly over undercounter washer/dishwasher bays, opens fully for range cooker)
+        for (const [ta, tb] of topSpans) {
+          const topLen = tb - ta;
+          const topCx = (ta + tb) / 2;
+          const topHasSink = hasSink && ta <= sinkX - 0.26 && tb >= sinkX + 0.26;
+          const relSinkX = sinkX - topCx;
 
-        // Bevelled quartz worktop (with true rectangular hole cutout over sink cavity!)
-        if (hasSink) {
-          const topGeo = memoGeo(`kitchen_top:${len.toFixed(3)}:${sinkX.toFixed(3)}`, () => {
-            const qShape = new THREE.Shape();
-            buildRoundedRectPath(qShape, len + 0.02, 0.65, 0.012, false);
-            const shiftedHole = new THREE.Path();
-            const hhw = 0.25;
-            const hhd = 0.185;
-            const hr = 0.018;
-            shiftedHole.moveTo(sinkX - hhw + hr, -hhd);
-            shiftedHole.quadraticCurveTo(sinkX - hhw, -hhd, sinkX - hhw, -hhd + hr);
-            shiftedHole.lineTo(sinkX - hhw, hhd - hr);
-            shiftedHole.quadraticCurveTo(sinkX - hhw, hhd, sinkX - hhw + hr, hhd);
-            shiftedHole.lineTo(sinkX + hhw - hr, hhd);
-            shiftedHole.quadraticCurveTo(sinkX + hhw, hhd, sinkX + hhw, hhd - hr);
-            shiftedHole.lineTo(sinkX + hhw, -hhd + hr);
-            shiftedHole.quadraticCurveTo(sinkX + hhw, -hhd, sinkX + hhw - hr, -hhd);
-            shiftedHole.lineTo(sinkX - hhw + hr, -hhd);
-            qShape.holes.push(shiftedHole);
+          if (topHasSink) {
+            const topGeo = memoGeo(
+              `kitchen_top:${topLen.toFixed(3)}:${relSinkX.toFixed(3)}`,
+              () => {
+                const qShape = new THREE.Shape();
+                buildRoundedRectPath(qShape, topLen + 0.02, 0.65, 0.012, false);
+                const shiftedHole = new THREE.Path();
+                const hhw = 0.25;
+                const hhd = 0.185;
+                const hr = 0.018;
+                shiftedHole.moveTo(relSinkX - hhw + hr, -hhd);
+                shiftedHole.quadraticCurveTo(relSinkX - hhw, -hhd, relSinkX - hhw, -hhd + hr);
+                shiftedHole.lineTo(relSinkX - hhw, hhd - hr);
+                shiftedHole.quadraticCurveTo(relSinkX - hhw, hhd, relSinkX - hhw + hr, hhd);
+                shiftedHole.lineTo(relSinkX + hhw - hr, hhd);
+                shiftedHole.quadraticCurveTo(relSinkX + hhw, hhd, relSinkX + hhw, hhd - hr);
+                shiftedHole.lineTo(relSinkX + hhw, -hhd + hr);
+                shiftedHole.quadraticCurveTo(relSinkX + hhw, -hhd, relSinkX + hhw - hr, -hhd);
+                shiftedHole.lineTo(relSinkX - hhw + hr, -hhd);
+                qShape.holes.push(shiftedHole);
 
-            const geo = new THREE.ExtrudeGeometry(qShape, {
-              depth: 0.032,
-              bevelEnabled: true,
-              bevelThickness: 0.004,
-              bevelSize: 0.004,
-              bevelSegments: 2,
+                const geo = new THREE.ExtrudeGeometry(qShape, {
+                  depth: 0.032,
+                  bevelEnabled: true,
+                  bevelThickness: 0.004,
+                  bevelSize: 0.004,
+                  bevelSegments: 2,
+                });
+                geo.rotateX(-Math.PI / 2);
+                return geo;
+              }
+            );
+            addPart(topGeo, quartzCounterMat, topCx, 0.864, 0);
+
+            // Recessed stainless steel sink basin walls + floor + chrome strainer + mixer tap
+            addPart(new THREE.BoxGeometry(0.51, 0.012, 0.38), brushedSteelMat, sinkX, 0.725, 0);
+            addPart(new THREE.BoxGeometry(0.012, 0.17, 0.38), brushedSteelMat, sinkX - 0.25, 0.81, 0);
+            addPart(new THREE.BoxGeometry(0.012, 0.17, 0.38), brushedSteelMat, sinkX + 0.25, 0.81, 0);
+            addPart(new THREE.BoxGeometry(0.51, 0.17, 0.012), brushedSteelMat, sinkX, 0.81, -0.185);
+            addPart(new THREE.BoxGeometry(0.51, 0.17, 0.012), brushedSteelMat, sinkX, 0.81, 0.185);
+            addPart(
+              new THREE.CylinderGeometry(0.034, 0.034, 0.006, 16),
+              chromeMat,
+              sinkX,
+              0.733,
+              0
+            );
+
+            const tapGeo = memoGeo(`kitchen_tap:${sinkX.toFixed(3)}`, () => {
+              const tapCurve = new THREE.CatmullRomCurve3([
+                new THREE.Vector3(sinkX, 0.9, -0.235),
+                new THREE.Vector3(sinkX, 1.09, -0.235),
+                new THREE.Vector3(sinkX, 1.15, -0.15),
+                new THREE.Vector3(sinkX, 1.1, -0.07),
+              ]);
+              return new THREE.TubeGeometry(tapCurve, 14, 0.011, 10, false);
             });
-            geo.rotateX(-Math.PI / 2);
-            return geo;
-          });
-          addPart(topGeo, quartzCounterMat, 0, 0.864, 0);
+            addPart(tapGeo, chromeMat, 0, 0, 0);
+            addPart(
+              new THREE.CylinderGeometry(0.022, 0.024, 0.025, 12),
+              chromeMat,
+              sinkX,
+              0.912,
+              -0.235
+            );
+            addPart(
+              new THREE.CylinderGeometry(0.006, 0.006, 0.05, 8),
+              chromeMat,
+              sinkX + 0.03,
+              0.94,
+              -0.235
+            );
+          } else {
+            addPart(
+              createBevelBoxGeo(topLen + 0.02, 0.04, 0.65, 0.012, 0.006),
+              quartzCounterMat,
+              topCx,
+              0.88,
+              0
+            );
+          }
 
-          // Recessed stainless steel sink basin walls + floor + rim + chrome waste strainer
-          addPart(new THREE.BoxGeometry(0.51, 0.012, 0.38), brushedSteelMat, sinkX, 0.725, 0);
-          addPart(new THREE.BoxGeometry(0.012, 0.17, 0.38), brushedSteelMat, sinkX - 0.25, 0.81, 0);
-          addPart(new THREE.BoxGeometry(0.012, 0.17, 0.38), brushedSteelMat, sinkX + 0.25, 0.81, 0);
-          addPart(new THREE.BoxGeometry(0.51, 0.17, 0.012), brushedSteelMat, sinkX, 0.81, -0.185);
-          addPart(new THREE.BoxGeometry(0.51, 0.17, 0.012), brushedSteelMat, sinkX, 0.81, 0.185);
-          addPart(new THREE.CylinderGeometry(0.034, 0.034, 0.006, 16), chromeMat, sinkX, 0.733, 0);
+          // Limestone upstand
+          addPart(
+            createBevelBoxGeo(topLen + 0.01, 0.09, 0.02, 0.004, 0.003),
+            quartzCounterMat,
+            topCx,
+            0.945,
+            -0.315
+          );
 
-          // Gooseneck chrome mixer tap + lever
-          const tapGeo = memoGeo(`kitchen_tap:${sinkX.toFixed(3)}`, () => {
-            const tapCurve = new THREE.CatmullRomCurve3([
-              new THREE.Vector3(sinkX, 0.9, -0.235),
-              new THREE.Vector3(sinkX, 1.09, -0.235),
-              new THREE.Vector3(sinkX, 1.15, -0.15),
-              new THREE.Vector3(sinkX, 1.1, -0.07),
-            ]);
-            return new THREE.TubeGeometry(tapCurve, 14, 0.011, 10, false);
-          });
-          addPart(tapGeo, chromeMat, 0, 0, 0);
-          addPart(new THREE.CylinderGeometry(0.022, 0.024, 0.025, 12), chromeMat, sinkX, 0.912, -0.235);
-          addPart(new THREE.CylinderGeometry(0.006, 0.006, 0.05, 8), chromeMat, sinkX + 0.03, 0.94, -0.235);
+          // Upper wall cabinets + under-cabinet LED task strip along sink run (clear of tall cooker hood bay)
+          if (hasSink && topLen >= 0.48) {
+            const cabLen = Math.max(0.42, topLen - 0.04);
+            addPart(
+              createBevelBoxGeo(cabLen, 0.56, 0.3, 0.008, 0.004),
+              kitchenCabMat,
+              topCx,
+              1.72,
+              -0.155
+            );
+            addPart(
+              new THREE.BoxGeometry(Math.max(0.32, cabLen - 0.06), 0.012, 0.03),
+              ledStripMat,
+              topCx,
+              1.435,
+              -0.03
+            );
+          }
 
-          // Limestone upstand + oak chopping board + brushed steel Lathe kettle
-          addPart(createBevelBoxGeo(len + 0.01, 0.09, 0.02, 0.004, 0.003), quartzCounterMat, 0, 0.945, -0.315);
-          const boardX = variant === 'full' ? 0 : sinkX + 0.45;
-          if (len >= 1.5) {
-            addPart(createBevelBoxGeo(0.26, 0.022, 0.34, 0.014, 0.004), stairOakMat, boardX, 0.911, 0.04);
+          // Procedural chopping board & kettle fallback only on solid clear worktop beside sink
+          if (topHasSink && topLen >= 1.35) {
+            const boardX = sinkX < topCx ? Math.min(tb - 0.28, sinkX + 0.72) : Math.max(ta + 0.28, sinkX - 0.72);
+            const procBoard = addPart(
+              createBevelBoxGeo(0.26, 0.022, 0.34, 0.014, 0.004),
+              stairOakMat,
+              boardX,
+              0.911,
+              0.04
+            );
+            procBoard.userData.procPropKind = 'chopping_board';
             const kettleGeo = memoGeo('kitchen_kettle', () =>
               new THREE.LatheGeometry(
                 [
@@ -2041,22 +2184,29 @@ export function buildLowerGfScene(options: {
                 18
               )
             );
-            addPart(kettleGeo, brushedSteelMat, boardX, 0.902, -0.18);
+            const procKettle = addPart(kettleGeo, brushedSteelMat, boardX, 0.902, -0.18);
+            procKettle.userData.procPropKind = 'kettle';
           }
-
-          // Upper wall cabinets + under-cabinet LED task strip
-          const cabLen = Math.max(0.45, len - 0.06);
-          addPart(createBevelBoxGeo(cabLen, 0.56, 0.3, 0.008, 0.004), kitchenCabMat, 0, 1.72, -0.155);
-          addPart(new THREE.BoxGeometry(Math.max(0.35, cabLen - 0.06), 0.012, 0.03), ledStripMat, 0, 1.435, -0.03);
-        } else {
-          addPart(createBevelBoxGeo(len + 0.02, 0.04, 0.65, 0.012, 0.006), quartzCounterMat, 0, 0.88, 0);
         }
 
-        if (variant === 'full' || variant === 'hob_only') {
+        if ((variant === 'full' || variant === 'hob_only') && !hasFullOpenSlot) {
           addPart(createBevelBoxGeo(0.58, 0.012, 0.46, 0.01, 0.004), hobGlassMat, hobX, 0.905, 0);
-          addPart(createBevelBoxGeo(0.56, 0.48, 0.02, 0.008, 0.004), windowFrameMat, hobX, 0.46, 0.312);
-          addPart(new THREE.BoxGeometry(0.42, 0.018, 0.024), brushedSteelMat, hobX, 0.66, 0.328);
-          // Metallic rotary oven control dials
+          const ovenDoor = addPart(
+            createBevelBoxGeo(0.56, 0.48, 0.02, 0.008, 0.004),
+            windowFrameMat,
+            hobX,
+            0.46,
+            0.312
+          );
+          ovenDoor.userData.procPropKind = 'range_cooker';
+          const ovenHandle = addPart(
+            new THREE.BoxGeometry(0.42, 0.018, 0.024),
+            brushedSteelMat,
+            hobX,
+            0.66,
+            0.328
+          );
+          ovenHandle.userData.procPropKind = 'range_cooker';
           for (const dx of [-0.14, 0.14]) {
             const dial = addPart(
               new THREE.CylinderGeometry(0.018, 0.018, 0.02, 14),
@@ -2066,6 +2216,7 @@ export function buildLowerGfScene(options: {
               0.325
             );
             dial.rotation.x = Math.PI / 2;
+            dial.userData.procPropKind = 'range_cooker';
           }
         }
         break;
@@ -2256,6 +2407,18 @@ export function buildLowerGfScene(options: {
         t2.rotation.z = Math.PI / 2;
         addPart(new THREE.CylinderGeometry(0.028, 0.028, 0.11, 14), amberGlassMat, 0.14, 0.61, 0.16);
         addPart(new THREE.CylinderGeometry(0.006, 0.006, 0.03, 8), chromeMat, 0.14, 0.675, 0.16);
+
+        // Combined Overhead Rain Shower & Frameless Glass Splash Screen (Bath + Shower Combo)
+        addPart(new THREE.CylinderGeometry(0.012, 0.012, 1.5, 10), chromeMat, tapX, 1.4, 0);
+        const showerArmCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(tapX, 2.14, 0),
+          new THREE.Vector3(tapX, 2.18, 0),
+          new THREE.Vector3(tapX + 0.14, 2.18, 0),
+        ]);
+        addPart(new THREE.TubeGeometry(showerArmCurve, 10, 0.011, 8, false), chromeMat, 0, 0, 0);
+        addPart(new THREE.CylinderGeometry(0.12, 0.12, 0.02, 16), chromeMat, tapX + 0.14, 2.16, 0);
+        // Tempered glass shower screen panel mounted along outer bath rim
+        addPart(new THREE.BoxGeometry(0.014, 1.35, 0.78), windowGlassMat, 0, 1.25, 0.38);
         break;
       }
 
@@ -2383,8 +2546,93 @@ export function buildLowerGfScene(options: {
     return g;
   };
 
+  const kitchenProcGroupsByUnit = new Map<'g13' | 'g12' | 'g11', THREE.Group[]>();
+  const hideKitchenProcProp = (unitKey: string, kind: 'range_cooker' | 'kettle' | 'chopping_board') => {
+    const groups = kitchenProcGroupsByUnit.get(unitKey as 'g13' | 'g12' | 'g11');
+    if (!groups) return;
+    for (const grp of groups) {
+      grp.traverse((child) => {
+        if (child.userData.procPropKind === kind) {
+          child.visible = false;
+        }
+      });
+    }
+  };
+
   for (const furn of LOWER_GF_FURNITURE) {
-    root.add(buildFurnitureGroup(furn));
+    const furnGroup = buildFurnitureGroup(furn);
+    root.add(furnGroup);
+
+    const unitKey = furn.roomId.split('_')[0] as 'g13' | 'g12' | 'g11';
+    if (furn.kind === 'kitchen_counter') {
+      const list = kitchenProcGroupsByUnit.get(unitKey) ?? [];
+      list.push(furnGroup);
+      kitchenProcGroupsByUnit.set(unitKey, list);
+    }
+
+    // Procedural bedroom woven area rugs placed cleanly under every double bed
+    if (furn.kind === 'double_bed') {
+      const bedRug = new THREE.Mesh(
+        track(createBevelBoxGeo(2.05, 0.014, 1.55, 0.03, 0.005)),
+        rugMat
+      );
+      const fwdX = Math.sin(furn.rotY);
+      const fwdZ = Math.cos(furn.rotY);
+      bedRug.name = `BedRug_${furn.id}`;
+      bedRug.position.set(
+        furn.position[0] + fwdX * 0.28,
+        furn.position[1] + 0.007,
+        furn.position[2] + fwdZ * 0.28
+      );
+      bedRug.rotation.y = furn.rotY;
+      bedRug.receiveShadow = true;
+      root.add(bedRug);
+    }
+
+    const coreRule = LOWER_GF_CORE_REPLACEMENTS[furn.kind];
+    if (coreRule) {
+      mountFurnishingSlot({
+        slotId: furn.id,
+        assetKey: coreRule.assetKey,
+        parent: root,
+        position: furn.position,
+        rotY: furn.rotY,
+        scale: furn.scale,
+        collidable: furn.collidable,
+        collidableTargets: collidableMeshes,
+        clipPlane,
+        maxAnisotropy: isMobile ? 2 : 4,
+        isSoftwareGl,
+        roomLabel: furn.roomId,
+        proceduralFallback: furnGroup,
+        hideFallbackOnLoad: coreRule.hideProceduralGroup !== false,
+        isDisposed,
+        onLoaded: (slotGroup, _spec, fittedSize) => {
+          if (coreRule.decorProps) {
+            coreRule.decorProps.forEach((dp, dpIdx) => {
+              const mountedY = dp.groundOnParentTop
+                ? Number((fittedSize.y + (dp.topSurfaceOffsetY ?? 0)).toFixed(4))
+                : dp.localOffset[1];
+              mountFurnishingSlot({
+                slotId: `${furn.id}_prop_${dpIdx}`,
+                assetKey: dp.assetKey,
+                parent: slotGroup,
+                position: [dp.localOffset[0], mountedY, dp.localOffset[2]],
+                rotY: dp.localRotY ?? 0,
+                targetDimsOverride: dp.targetDimsOverride,
+                clipPlane,
+                maxAnisotropy: isMobile ? 2 : 4,
+                isSoftwareGl,
+                roomLabel: furn.roomId,
+                isDisposed,
+                onLoaded: () => onAsyncAssetLoaded?.(),
+              });
+            });
+          }
+          onAsyncAssetLoaded?.();
+        },
+      });
+    }
   }
 
   // ─── 6. CEILING PLATE + RECESSED DOWNLIGHTS + SCULPTED DINING PENDANTS (HIDE IN DOLLHOUSE VIEW) ───
@@ -2431,39 +2679,86 @@ export function buildLowerGfScene(options: {
     new THREE.Vector2(0.02, 0.14),
   ];
   const pendantShadeGeo = track(new THREE.LatheGeometry(pendantShadePts, 24));
-  const diningPendantCoords: ReadonlyArray<readonly [number, number]> = [
-    [-6.25, -0.45], // G.13 Dining
-    [3.35, 1.48],   // G.12 Dining
-    [5.75, -0.25],  // G.11 Dining
+  const diningPendantDefs: ReadonlyArray<{ id: string; x: number; z: number }> = [
+    { id: 'g13_dining_pendant', x: -6.25, z: -0.45 }, // G.13 Dining
+    { id: 'g12_dining_pendant', x: 3.35, z: 1.48 },   // G.12 Dining
+    { id: 'g11_dining_pendant', x: 5.75, z: -0.25 },  // G.11 Dining
   ];
-  for (const [px, pz] of diningPendantCoords) {
+  const procPendantById = new Map<string, THREE.Group>();
+  for (const { id: pid, x: px, z: pz } of diningPendantDefs) {
+    const pGroup = new THREE.Group();
+    pGroup.name = `ProcPendant_${pid}`;
+
     const canopy = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.055, 0.06, 0.025, 16)),
       brassAccentMat
     );
     canopy.position.set(px, 2.435, pz);
-    ceilingGroup.add(canopy);
+    pGroup.add(canopy);
 
     const cord = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.006, 0.006, 0.84, 8)),
       windowFrameMat
     );
     cord.position.set(px, 2.02, pz);
-    ceilingGroup.add(cord);
+    pGroup.add(cord);
 
     const shade = new THREE.Mesh(pendantShadeGeo, brassAccentMat);
     shade.position.set(px, 1.47, pz);
     shade.castShadow = true;
-    ceilingGroup.add(shade);
+    pGroup.add(shade);
 
     const bulb = new THREE.Mesh(
       track(new THREE.SphereGeometry(0.055, 14, 12)),
       warmGlowMat
     );
     bulb.position.set(px, 1.54, pz);
-    ceilingGroup.add(bulb);
+    pGroup.add(bulb);
+
+    ceilingGroup.add(pGroup);
+    procPendantById.set(pid, pGroup);
   }
   root.add(ceilingGroup);
+
+  // Mount Part A & Part B extra Lower GF fixtures, appliances, pendants, art, and study sets
+  for (const extra of LOWER_GF_EXTRA_PLACEMENTS) {
+    const isPendant = extra.assetKey === 'dining_pendant';
+    const parentTarget = isPendant ? ceilingGroup : root;
+    const fallbackGroup = isPendant
+      ? procPendantById.get(extra.id)
+      : procWallArtByPlacementId.get(extra.id);
+
+    mountFurnishingSlot({
+      slotId: extra.id,
+      assetKey: extra.assetKey,
+      parent: parentTarget,
+      position: extra.position,
+      rotY: extra.rotY,
+      scale: extra.scale,
+      targetDimsOverride: extra.targetDimsOverride,
+      collidable: extra.collidable,
+      collidableTargets: collidableMeshes,
+      clipPlane,
+      maxAnisotropy: isMobile ? 2 : 4,
+      isSoftwareGl,
+      roomLabel: extra.roomLabel,
+      proceduralFallback: fallbackGroup,
+      hideFallbackOnLoad: Boolean(fallbackGroup),
+      isDisposed,
+      showWirePlaceholderIfNoFallback:
+        MASTER_ASSET_CATALOG[extra.assetKey].renderMode === 'placeholder',
+      onLoaded: () => {
+        if (extra.assetKey === 'kitchen_range_cooker') {
+          hideKitchenProcProp(extra.space, 'range_cooker');
+        } else if (extra.assetKey === 'kitchen_kettle') {
+          hideKitchenProcProp(extra.space, 'kettle');
+        } else if (extra.assetKey === 'kitchen_cutting_board') {
+          hideKitchenProcProp(extra.space, 'chopping_board');
+        }
+        onAsyncAssetLoaded?.();
+      },
+    });
+  }
 
   // ─── 7. ROCHDALE CANAL EXTERIOR, COBBLESTONE TOWPATH, WROUGHT-IRON BALUSTRADE & URBAN CONTEXT ───
   const backdropMat = track(
@@ -2554,27 +2849,31 @@ export function buildLowerGfScene(options: {
     towpathGroup.add(bar);
   }
 
-  for (const bx of [-8.5, -2.8, 2.8, 8.5]) {
+  const bollardFallbackById = new Map<string, THREE.Group>();
+  [-8.5, -2.8, 2.8, 8.5].forEach((bx, idx) => {
+    const bollardGroup = new THREE.Group();
     const post = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.055, 0.06, 0.68, 12)),
       windowFrameMat
     );
     post.position.set(bx, 0.41, -0.72);
     post.castShadow = true;
-    towpathGroup.add(post);
+    bollardGroup.add(post);
 
     const lens = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.052, 0.052, 0.08, 12)),
       streetLampMat
     );
     lens.position.set(bx, 0.68, -0.72);
-    towpathGroup.add(lens);
+    bollardGroup.add(lens);
+    towpathGroup.add(bollardGroup);
+    bollardFallbackById.set(`ext_bollard_${idx + 1}`, bollardGroup);
 
     const pool = new THREE.Mesh(track(new THREE.PlaneGeometry(1.45, 1.45)), bollardPoolMat);
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(bx, 0.075, -0.72);
     towpathGroup.add(pool);
-  }
+  });
 
   // Tall heritage Manchester cast-iron street lamp posts + warm night illumination pools
   const buildStreetLampPost = (
@@ -2584,18 +2883,19 @@ export function buildLowerGfScene(options: {
     armRotY: number,
     parent: THREE.Object3D,
     withPointLight: boolean
-  ) => {
+  ): THREE.Group => {
     const lamp = new THREE.Group();
     lamp.position.set(px, py, pz);
     lamp.rotation.y = armRotY;
 
+    const structureGroup = new THREE.Group();
     const plinth = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.11, 0.14, 0.46, 12)),
       windowFrameMat
     );
     plinth.position.y = 0.23;
     plinth.castShadow = true;
-    lamp.add(plinth);
+    structureGroup.add(plinth);
 
     const shaft = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.042, 0.072, 2.75, 12)),
@@ -2603,14 +2903,14 @@ export function buildLowerGfScene(options: {
     );
     shaft.position.y = 1.82;
     shaft.castShadow = true;
-    lamp.add(shaft);
+    structureGroup.add(shaft);
 
     const collar = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.075, 0.055, 0.09, 12)),
       windowFrameMat
     );
     collar.position.y = 3.16;
-    lamp.add(collar);
+    structureGroup.add(collar);
 
     const arm = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.055, 0.055, 0.56)),
@@ -2618,21 +2918,22 @@ export function buildLowerGfScene(options: {
     );
     arm.position.set(0, 3.22, 0.24);
     arm.castShadow = true;
-    lamp.add(arm);
+    structureGroup.add(arm);
 
     const hood = new THREE.Mesh(
       track(new THREE.ConeGeometry(0.22, 0.14, 6)),
       windowFrameMat
     );
     hood.position.set(0, 3.24, 0.48);
-    lamp.add(hood);
+    structureGroup.add(hood);
 
     const globe = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.14, 0.095, 0.26, 8)),
       streetLampMat
     );
     globe.position.set(0, 3.06, 0.48);
-    lamp.add(globe);
+    structureGroup.add(globe);
+    lamp.add(structureGroup);
 
     const pool = new THREE.Mesh(track(new THREE.PlaneGeometry(4.8, 4.8)), streetPoolMat);
     pool.rotation.x = -Math.PI / 2;
@@ -2648,12 +2949,14 @@ export function buildLowerGfScene(options: {
     }
 
     parent.add(lamp);
+    return structureGroup;
   };
 
   // Three towpath lamp posts overlooking Rochdale Canal & north ground-floor apartments
-  buildStreetLampPost(-10.0, 0.07, -0.68, 0.0, towpathGroup, false);
-  buildStreetLampPost(0.0, 0.07, -0.68, 0.0, towpathGroup, true);
-  buildStreetLampPost(10.0, 0.07, -0.68, 0.0, towpathGroup, false);
+  const towpathLampFallbackById = new Map<string, THREE.Group>();
+  towpathLampFallbackById.set('ext_lamp_towpath_w', buildStreetLampPost(-10.0, 0.07, -0.68, 0.0, towpathGroup, false));
+  towpathLampFallbackById.set('ext_lamp_towpath_c', buildStreetLampPost(0.0, 0.07, -0.68, 0.0, towpathGroup, true));
+  towpathLampFallbackById.set('ext_lamp_towpath_e', buildStreetLampPost(10.0, 0.07, -0.68, 0.0, towpathGroup, false));
 
   root.add(towpathGroup);
 
@@ -2726,7 +3029,45 @@ export function buildLowerGfScene(options: {
   trunkInst.computeBoundingSphere();
   crownLowInst.computeBoundingSphere();
   crownTopInst.computeBoundingSphere();
-  root.add(trunkInst, crownLowInst, crownTopInst);
+
+  const procCanalTreesGroup = new THREE.Group();
+  procCanalTreesGroup.name = 'ProcCanalTrees';
+  procCanalTreesGroup.add(trunkInst, crownLowInst, crownTopInst);
+  root.add(procCanalTreesGroup);
+
+  const treeTotal = LOWER_GF_EXTERIOR_PLACEMENTS.filter((e) => e.assetKey.startsWith('canal_tree_')).length;
+  let treeLoadedCount = 0;
+
+  for (const ext of LOWER_GF_EXTERIOR_PLACEMENTS) {
+    const parentTarget = ext.parent === 'towpath' ? towpathGroup : root;
+    const fallbackGroup =
+      towpathLampFallbackById.get(ext.id) ?? bollardFallbackById.get(ext.id) ?? null;
+
+    mountFurnishingSlot({
+      slotId: ext.id,
+      assetKey: ext.assetKey,
+      parent: parentTarget,
+      position: ext.position,
+      rotY: ext.rotY,
+      scale: ext.scale ? [ext.scale, ext.scale, ext.scale] : undefined,
+      clipPlane,
+      maxAnisotropy: isMobile ? 2 : 4,
+      isSoftwareGl,
+      roomLabel: 'Rochdale Canal Towpath',
+      proceduralFallback: fallbackGroup,
+      hideFallbackOnLoad: Boolean(fallbackGroup),
+      isDisposed,
+      onLoaded: () => {
+        if (ext.assetKey.startsWith('canal_tree_')) {
+          treeLoadedCount += 1;
+          if (treeLoadedCount >= treeTotal) {
+            procCanalTreesGroup.visible = false;
+          }
+        }
+        onAsyncAssetLoaded?.();
+      },
+    });
+  }
 
   // East exterior curved entrance terrace + glass & brushed-steel perimeter balustrade
   const terraceShape = new THREE.Shape();
@@ -2853,6 +3194,7 @@ export function buildLowerGfScene(options: {
     canalNormalTex,
     setWallTypeOverlay,
     dispose: () => {
+      disposeMirrorReflectors(root);
       disposables.forEach((d) => d.dispose());
     },
   };

@@ -12,6 +12,13 @@ import {
   type InteriorPresetKey,
   type TimeOfDayKey,
 } from '../data/barclayGeo';
+import {
+  MASTER_ASSET_CATALOG,
+  TWOBED_FURNISHING_PLACEMENTS,
+  type MasterAssetKey,
+} from '../data/furnishingManifest';
+import { disposeMirrorReflectors, mountFurnishingSlot } from '../three/barclayAssetLoader';
+import { createProceduralCurtainTexture, createProceduralRugTexture } from '../three/lowerGfTextures';
 import { inspectAtNdc, type InspectSpecResult } from '../three/inspectSpecs';
 import {
   MeasureTool3D,
@@ -328,6 +335,8 @@ export function ThreeBarclayViewer({
 
     const carvedDoors: CarvedDoor[] = [];
     const collidableWalls: THREE.Object3D[] = [];
+    const ceilingPendantSlots: THREE.Object3D[] = [];
+    const extraDisposables: Array<{ dispose: () => void }> = [];
     let measureTargets: THREE.Object3D[] = [];
 
     let hydrationComplete = false;
@@ -645,12 +654,234 @@ export function ThreeBarclayViewer({
       }
 
       // Collect collidable wall & furniture meshes
+      const nodeByName = new Map<string, THREE.Object3D>();
+      root.traverse((o) => {
+        if (o.name) nodeByName.set(o.name, o);
+      });
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.isMesh && m !== ceilMesh && !/backdrop/i.test(m.name)) {
           collidableWalls.push(m);
         }
       });
+
+      // Procedural soft furnishings preserved alongside 3D GLB/GLTF catalogue:
+      // bedroom area rugs, sofa scatter cushions/throw, and arched-window linen sheers.
+      const softGroup = new THREE.Group();
+      softGroup.name = 'TwoBed_ProceduralSoftFurnishings';
+      root.add(softGroup);
+
+      const trackExtra = <T extends { dispose: () => void }>(d: T): T => {
+        extraDisposables.push(d);
+        return d;
+      };
+      const tagAssetSlot = (
+        slot: THREE.Group,
+        slotId: string,
+        assetKey: MasterAssetKey,
+        roomLabel: string
+      ) => {
+        slot.name = `AssetSlot_${slotId}`;
+        slot.userData.slotId = slotId;
+        slot.userData.assetKey = assetKey;
+        slot.userData.roomLabel = roomLabel;
+        slot.userData.specTitle = MASTER_ASSET_CATALOG[assetKey].itemName;
+        slot.traverse((child) => {
+          child.userData.slotId = slotId;
+          child.userData.assetKey = assetKey;
+          child.userData.roomLabel = roomLabel;
+        });
+      };
+
+      const rugTex = trackExtra(
+        createProceduralRugTexture(isMobile || isSoftwareGl ? 1 : 4, isMobile)
+      );
+      const rugMat = trackExtra(
+        new THREE.MeshStandardMaterial({
+          map: rugTex,
+          color: 0xe6ddd0,
+          roughness: 0.92,
+          metalness: 0,
+          envMapIntensity: 0.16,
+        })
+      );
+      const rugGeo = trackExtra(new THREE.BoxGeometry(2.1, 0.014, 1.56));
+      for (const rugDef of [
+        {
+          id: 'tb_bed1_rug',
+          room: 'Bedroom 1 (Principal)',
+          pos: [-2.05, 0.007, -2.65] as const,
+          rotY: 0,
+        },
+        {
+          id: 'tb_bed2_rug',
+          room: 'Bedroom 2',
+          pos: [1.68, 0.007, -3.42] as const,
+          rotY: -0.18,
+        },
+      ]) {
+        const slot = new THREE.Group();
+        slot.position.set(rugDef.pos[0], rugDef.pos[1], rugDef.pos[2]);
+        slot.rotation.y = rugDef.rotY;
+        const mesh = new THREE.Mesh(rugGeo, rugMat);
+        mesh.receiveShadow = true;
+        slot.add(mesh);
+        tagAssetSlot(slot, rugDef.id, 'bedroom_area_rug', rugDef.room);
+        softGroup.add(slot);
+      }
+
+      // Sofa scatter cushions & waffle throw on Living sofa (facing -X)
+      const cushionSlot = new THREE.Group();
+      cushionSlot.position.set(2.98, 0.42, -0.02);
+      cushionSlot.rotation.y = -Math.PI / 2;
+      const cushionGeo = trackExtra(new THREE.BoxGeometry(0.4, 0.36, 0.13));
+      const cushionNavyMat = trackExtra(
+        new THREE.MeshPhysicalMaterial({
+          map: fabTex.d,
+          normalMap: fabTex.n,
+          roughnessMap: fabTex.r,
+          color: 0x203556,
+          roughness: 0.92,
+          sheen: 0.7,
+          sheenRoughness: 0.65,
+          envMapIntensity: 0.2,
+        })
+      );
+      const cushionOchreMat = trackExtra(
+        new THREE.MeshPhysicalMaterial({
+          map: fabTex.d,
+          normalMap: fabTex.n,
+          roughnessMap: fabTex.r,
+          color: 0xc49563,
+          roughness: 0.92,
+          sheen: 0.65,
+          sheenRoughness: 0.65,
+          envMapIntensity: 0.2,
+        })
+      );
+      for (const cDef of [
+        { x: -0.62, y: 0.18, z: -0.18, ry: 0.24, rx: -0.18, mat: cushionNavyMat },
+        { x: -0.44, y: 0.17, z: -0.14, ry: -0.15, rx: -0.22, mat: cushionOchreMat },
+        { x: 0.62, y: 0.18, z: -0.18, ry: -0.24, rx: -0.18, mat: cushionNavyMat },
+      ]) {
+        const cm = new THREE.Mesh(cushionGeo, cDef.mat);
+        cm.position.set(cDef.x, cDef.y, cDef.z);
+        cm.rotation.set(cDef.rx, cDef.ry, 0);
+        cm.castShadow = true;
+        cm.receiveShadow = true;
+        cushionSlot.add(cm);
+      }
+      const throwTop = new THREE.Mesh(trackExtra(new THREE.BoxGeometry(0.52, 0.025, 0.62)), cushionNavyMat);
+      throwTop.position.set(0.38, 0.02, 0.05);
+      throwTop.castShadow = true;
+      const throwFront = new THREE.Mesh(trackExtra(new THREE.BoxGeometry(0.52, 0.34, 0.025)), cushionNavyMat);
+      throwFront.position.set(0.38, -0.14, 0.36);
+      throwFront.castShadow = true;
+      cushionSlot.add(throwTop, throwFront);
+      tagAssetSlot(cushionSlot, 'tb_sofa_cushions', 'sofa_cushions_throws', 'Living & Dining Room');
+      softGroup.add(cushionSlot);
+
+      // Arched-window sheer linen curtain framing pairs (Window_0, Window_2, Window_3)
+      const curtainTex = trackExtra(createProceduralCurtainTexture());
+      const curtainMat = trackExtra(
+        new THREE.MeshStandardMaterial({
+          map: curtainTex,
+          color: 0xf4eee3,
+          transparent: true,
+          opacity: 0.72,
+          roughness: 0.94,
+          side: THREE.DoubleSide,
+          envMapIntensity: 0.18,
+        })
+      );
+      const trackMat = trackExtra(
+        new THREE.MeshStandardMaterial({ color: 0x22252a, roughness: 0.45, metalness: 0.6 })
+      );
+      for (const winDef of [
+        {
+          id: 'tb_curtain_bed1',
+          room: 'Bedroom 1 (Principal)',
+          center: [-2.49, 1.3, -3.87] as const,
+          rotY: 0.148,
+          span: 1.48,
+          panelW: 0.24,
+          height: 2.32,
+        },
+        {
+          id: 'tb_curtain_bed2',
+          room: 'Bedroom 2',
+          center: [0.78, 1.23, -4.61] as const,
+          rotY: 0.148,
+          span: 1.72,
+          panelW: 0.26,
+          height: 2.32,
+        },
+        {
+          id: 'tb_curtain_living',
+          room: 'Living & Dining Room',
+          center: [3.33, 1.23, -1.58] as const,
+          rotY: -1.356,
+          span: 1.74,
+          panelW: 0.26,
+          height: 2.32,
+        },
+      ]) {
+        const cSlot = new THREE.Group();
+        cSlot.position.set(winDef.center[0], winDef.height / 2 + 0.04, winDef.center[2]);
+        cSlot.rotation.y = winDef.rotY;
+        const rod = new THREE.Mesh(
+          trackExtra(new THREE.BoxGeometry(winDef.span + 0.24, 0.025, 0.03)),
+          trackMat
+        );
+        rod.position.set(0, winDef.height / 2 - 0.02, 0.07);
+        cSlot.add(rod);
+        const panelGeo = trackExtra(new THREE.BoxGeometry(winDef.panelW, winDef.height, 0.04));
+        for (const side of [-1, 1]) {
+          const panel = new THREE.Mesh(panelGeo, curtainMat);
+          panel.position.set(side * (winDef.span / 2 - winDef.panelW * 0.35), 0, 0.08);
+          panel.castShadow = true;
+          cSlot.add(panel);
+        }
+        tagAssetSlot(cSlot, winDef.id, 'window_blinds_twobed', winDef.room);
+        softGroup.add(cSlot);
+      }
+
+      // Mount all Two Bed GLB/GLTF refurbishment placements via single-flight normalized loader
+      const maxAniso = isMobile || isSoftwareGl ? 1 : 4;
+      for (const p of TWOBED_FURNISHING_PLACEMENTS) {
+        const spec = MASTER_ASSET_CATALOG[p.assetKey];
+        if (!spec || (spec.renderMode === 'procedural' && p.assetKey !== 'tv_display')) continue;
+        const slot = mountFurnishingSlot({
+          slotId: p.id,
+          assetKey: p.assetKey,
+          parent: root,
+          position: p.position,
+          rotY: p.rotY,
+          scale: p.scale,
+          targetDimsOverride: p.targetDimsOverride,
+          collidable: p.collidable,
+          collidableTargets: collidableWalls,
+          clipPlane,
+          maxAnisotropy: maxAniso,
+          isSoftwareGl,
+          roomLabel: p.roomLabel,
+          isDisposed: () => disposed,
+          showWirePlaceholderIfNoFallback: spec.renderMode === 'placeholder',
+          onLoaded: () => {
+            if (p.replacesTwoBedNodes) {
+              for (const legacyName of p.replacesTwoBedNodes) {
+                const legacyObj = nodeByName.get(legacyName);
+                if (legacyObj) legacyObj.visible = false;
+              }
+            }
+            requestRender();
+          },
+        });
+        if (p.id === 'tb_dining_pendant') {
+          ceilingPendantSlots.push(slot);
+        }
+      }
+
       measureTargets = scene.children.filter((obj) => obj !== measureTool.group);
       for (const obj of measureTargets) {
         attachClipPlaneToRoot(obj, clipPlane);
@@ -852,6 +1083,16 @@ export function ThreeBarclayViewer({
       }
     };
 
+    // Visibility helper so hidden legacy Two Bed meshes replaced by GLBs never block raycasts
+    const isObjectVisible = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) return false;
+        cur = cur.parent;
+      }
+      return true;
+    };
+
     // Door pick / toggle (click door or press E in Walk mode)
     const doorRay = new THREE.Raycaster();
     const toggleDoorAt = (ndcX: number, ndcY: number, maxDist: number) => {
@@ -861,6 +1102,7 @@ export function ThreeBarclayViewer({
       const hits = doorRay
         .intersectObjects(targets, false)
         .filter((h) => {
+          if (!isObjectVisible(h.object)) return false;
           const mat = !Array.isArray((h.object as THREE.Mesh).material)
             ? ((h.object as THREE.Mesh).material as THREE.Material)
             : null;
@@ -887,6 +1129,7 @@ export function ThreeBarclayViewer({
     const closedDoorMeshCache: THREE.Object3D[] = [];
     const hasSolidHit = (hits: THREE.Intersection[]): boolean => {
       for (let i = 0; i < hits.length; i++) {
+        if (!isObjectVisible(hits[i].object)) continue;
         const mat = !Array.isArray((hits[i].object as THREE.Mesh).material)
           ? ((hits[i].object as THREE.Mesh).material as THREE.Material)
           : null;
@@ -1155,13 +1398,19 @@ export function ThreeBarclayViewer({
     const mapDir = new THREE.Vector3();
     let velX = 0;
     let velZ = 0;
+    let loopActive = false;
     let prevTime = performance.now();
 
     const tick = (now: number) => {
       rafId = 0;
-      if (disposed || document.hidden) return;
-      const dt = Math.min(0.1, (now - prevTime) / 1000);
+      if (disposed || document.hidden) {
+        loopActive = false;
+        return;
+      }
+      const rawDt = (now - prevTime) / 1000;
       prevTime = now;
+      const dt = loopActive ? Math.min(0.14, Math.max(0.004, rawDt)) : 0.016;
+      loopActive = true;
       let keepLooping = false;
 
       if (!flying) {
@@ -1189,21 +1438,21 @@ export function ThreeBarclayViewer({
           const rawMag = Math.min(1, mv.length());
           let targetVx = 0;
           let targetVz = 0;
-          if (rawMag >= 0.04) {
-            const sprintMult = keys.ShiftLeft || keys.ShiftRight ? 1.48 : 1.0;
-            const easedMag = 0.32 + 0.68 * rawMag;
-            const speed = 2.25 * sprintMult * easedMag;
+          if (rawMag >= 0.03) {
+            const sprintMult = keys.ShiftLeft || keys.ShiftRight ? 1.5 : 1.0;
+            const easedMag = 0.48 + 0.52 * Math.pow(rawMag, 0.78);
+            const speed = 3.2 * sprintMult * easedMag;
             mv.normalize();
             targetVx = mv.x * speed;
             targetVz = mv.z * speed;
           }
 
-          const accelLambda = rawMag >= 0.04 ? 18 : 14;
+          const accelLambda = rawMag >= 0.03 ? 22 : 16;
           velX = THREE.MathUtils.damp(velX, targetVx, accelLambda, dt);
           velZ = THREE.MathUtils.damp(velZ, targetVz, accelLambda, dt);
 
           const speedSq = velX * velX + velZ * velZ;
-          if (speedSq > 0.0004) {
+          if (rawMag >= 0.03 || speedSq > 0.0004) {
             const stepX = velX * dt;
             const stepZ = velZ * dt;
             if (!blocked(stepX, 0)) {
@@ -1248,12 +1497,14 @@ export function ThreeBarclayViewer({
         }
       }
 
-      if (ceilMesh) {
-        ceilMesh.visible = !(
-          currentPreset === 'interior' ||
-          camera.position.y >= 2.95 ||
-          sectionHeightRef.current !== null
-        );
+      const showCeil = !(
+        currentPreset === 'interior' ||
+        camera.position.y >= 2.95 ||
+        sectionHeightRef.current !== null
+      );
+      if (ceilMesh) ceilMesh.visible = showCeil;
+      for (const pSlot of ceilingPendantSlots) {
+        pSlot.visible = showCeil;
       }
 
       renderer.render(scene, camera);
@@ -1277,12 +1528,16 @@ export function ThreeBarclayViewer({
         );
       }
 
-      if (keepLooping) scheduleFrame();
+      if (keepLooping) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        loopActive = false;
+      }
     };
 
     scheduleFrame = () => {
       if (disposed || rafId) return;
-      prevTime = performance.now();
+      if (!loopActive) prevTime = performance.now();
       rafId = requestAnimationFrame(tick);
     };
     scheduleFrame();
@@ -1305,9 +1560,12 @@ export function ThreeBarclayViewer({
 
       scene.remove(measureTool.group);
       measureTool.dispose();
+      disposeMirrorReflectors(scene);
       loadedTextures.forEach((t) => t.dispose());
+      extraDisposables.forEach((d) => d.dispose());
       envTarget.dispose();
       scene.traverse((obj) => {
+        if (obj.userData?.sharedAssetClone) return;
         const mesh = obj as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
         if (mesh.material) {
@@ -1388,26 +1646,28 @@ export function ThreeBarclayViewer({
   useEffect(() => {
     const ring = joyRingRef.current;
     const knob = joyKnobRef.current;
-    if (!ring || !knob || !walkMode) {
+    if (!ring || !knob || !walkMode || !modelsReady) {
       joyVectorRef.current = { x: 0, y: 0 };
       turnRateRef.current = 0;
       return;
     }
 
-    const radius = 40;
+    const activeRadius = 30;
+    const visualRadius = 34;
     let activeId: number | null = null;
 
     const updateStick = (e: PointerEvent) => {
       const rect = ring.getBoundingClientRect();
-      let dx = e.clientX - (rect.left + rect.width / 2);
-      let dy = e.clientY - (rect.top + rect.height / 2);
-      const len = Math.hypot(dx, dy);
-      if (len > radius) {
-        dx *= radius / len;
-        dy *= radius / len;
-      }
-      joyVectorRef.current = { x: dx / radius, y: dy / radius };
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      const rawDx = e.clientX - (rect.left + rect.width / 2);
+      const rawDy = e.clientY - (rect.top + rect.height / 2);
+      const len = Math.hypot(rawDx, rawDy);
+      const normScale = len > activeRadius ? activeRadius / len : 1;
+      const visScale = len > visualRadius ? visualRadius / len : 1;
+      joyVectorRef.current = {
+        x: (rawDx * normScale) / activeRadius,
+        y: (rawDy * normScale) / activeRadius,
+      };
+      knob.style.transform = `translate(${rawDx * visScale}px, ${rawDy * visScale}px)`;
       sceneApiRef.current?.pokeWalk();
     };
 
@@ -1426,6 +1686,9 @@ export function ThreeBarclayViewer({
     const onUp = (e: PointerEvent) => {
       if (e.pointerId !== activeId) return;
       activeId = null;
+      if (ring.hasPointerCapture(e.pointerId)) {
+        ring.releasePointerCapture(e.pointerId);
+      }
       joyVectorRef.current = { x: 0, y: 0 };
       knob.style.transform = 'translate(0px, 0px)';
     };
@@ -1442,7 +1705,7 @@ export function ThreeBarclayViewer({
       ring.removeEventListener('pointercancel', onUp);
       joyVectorRef.current = { x: 0, y: 0 };
     };
-  }, [walkMode]);
+  }, [walkMode, modelsReady]);
 
   if (webglError) {
     return (
@@ -1576,7 +1839,7 @@ export function ThreeBarclayViewer({
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   e.currentTarget.dataset.downAt = String(performance.now());
-                  turnRateRef.current = 2.15;
+                  turnRateRef.current = 2.4;
                   sceneApiRef.current?.pokeWalk();
                 }}
                 onPointerUp={(e) => {
@@ -1601,7 +1864,7 @@ export function ThreeBarclayViewer({
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   e.currentTarget.dataset.downAt = String(performance.now());
-                  turnRateRef.current = -2.15;
+                  turnRateRef.current = -2.4;
                   sceneApiRef.current?.pokeWalk();
                 }}
                 onPointerUp={(e) => {

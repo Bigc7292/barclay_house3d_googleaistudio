@@ -1023,6 +1023,16 @@ export const LOWER_GF_DOORS: ReadonlyArray<LowerGfDoorDef> = [
     initialOpen: true,
   },
   {
+    id: 'g12_inner',
+    label: 'G.12 Inner Door',
+    hinge: [2.15, -0.7, 4.1],
+    width: 0.86,
+    height: 2.1,
+    closedRotY: -Math.PI / 2,
+    openRotY: -Math.PI + 0.15,
+    initialOpen: true,
+  },
+  {
     id: 'g12_bath',
     label: 'G.12 Bathroom',
     hinge: [0.55, 0.0, 2.68],
@@ -1070,6 +1080,15 @@ export type FurnitureKind =
   | 'wc'
   | 'plant';
 
+export interface LowerGfKitchenOpenSlot {
+  /** Offset along counter local X axis (meters from counter center) */
+  lx: number;
+  /** Clear slot width in meters */
+  width: number;
+  /** 'full' = freestanding range cooker slot (cuts carcass + worktop + upstand); 'undercounter' = continuous worktop above washer/dishwasher */
+  mode: 'full' | 'undercounter';
+}
+
 export interface LowerGfFurnitureDef {
   id: string;
   roomId: string;
@@ -1081,6 +1100,10 @@ export interface LowerGfFurnitureDef {
   lengthM?: number;
   /** Kitchen counter variant so L-shaped returns render either sink or hob cleanly */
   variant?: 'full' | 'sink_only' | 'hob_only';
+  /** Explicit sink local X offset when kitchen counter has dedicated appliance bays */
+  sinkLocalX?: number;
+  /** Dedicated open slots inside kitchen_counter runs for range cookers & under-counter appliances */
+  openSlots?: ReadonlyArray<LowerGfKitchenOpenSlot>;
   collidable?: boolean;
 }
 
@@ -1099,6 +1122,8 @@ function anchorToWall(opts: {
   scale?: readonly [number, number, number];
   lengthM?: number;
   variant?: 'full' | 'sink_only' | 'hob_only';
+  sinkLocalX?: number;
+  openSlots?: ReadonlyArray<LowerGfKitchenOpenSlot>;
   collidable?: boolean;
   extraRotY?: number;
 }): LowerGfFurnitureDef {
@@ -1109,7 +1134,7 @@ function anchorToWall(opts: {
   const uz = dz / len;
   const nx = opts.side * uz;
   const nz = opts.side * -ux;
-  const distFromCenterline = opts.wallThicknessM / 2 + (opts.clearanceM ?? 0.18) + opts.halfDepthM;
+  const distFromCenterline = opts.wallThicknessM / 2 + (opts.clearanceM ?? 0.015) + opts.halfDepthM;
 
   const px = opts.wallStart[0] + ux * opts.alongM + nx * distFromCenterline;
   const pz = opts.wallStart[1] + uz * opts.alongM + nz * distFromCenterline;
@@ -1124,6 +1149,8 @@ function anchorToWall(opts: {
     scale: opts.scale,
     lengthM: opts.lengthM,
     variant: opts.variant,
+    sinkLocalX: opts.sinkLocalX,
+    openSlots: opts.openSlots,
     collidable: opts.collidable,
   };
 }
@@ -1172,8 +1199,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_NORTH[2],
     side: -1,
     alongM: 1.5,
-    halfDepthM: 0.44,
-    clearanceM: 0.18,
+    halfDepthM: 0.4,
+    clearanceM: 0.04,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1209,8 +1236,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: 1,
     alongM: 1.75,
-    halfDepthM: 0.21,
-    clearanceM: 0.18,
+    halfDepthM: 0.22,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1218,14 +1245,14 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     id: 'g13_plant',
     roomId: 'g13_living',
     kind: 'plant',
-    position: [-9.6, -0.7, 1.25],
+    position: [-9.65, -0.7, 1.32],
     rotY: 0,
   },
   {
     id: 'g13_dining',
     roomId: 'g13_living',
     kind: 'dining_set',
-    position: [-6.25, -0.7, -0.45],
+    position: [-6.35, -0.7, -0.45],
     rotY: 0,
     collidable: true,
   },
@@ -1238,15 +1265,21 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: -1,
     alongM: 2.02,
-    halfDepthM: 0.33,
-    clearanceM: 0.18,
+    halfDepthM: 0.325,
+    clearanceM: 0.015,
     floorY: -0.7,
-    lengthM: 2.35,
-    variant: 'full',
+    lengthM: 2.6,
+    variant: 'sink_only',
+    sinkLocalX: -0.92,
+    openSlots: [
+      { lx: -0.28, width: 0.6, mode: 'undercounter' },
+      { lx: 0.34, width: 0.6, mode: 'undercounter' },
+      { lx: 0.96, width: 0.6, mode: 'full' },
+    ],
     collidable: true,
   }),
 
-  // G.13 Bedroom 1 (LEVEL -0.700; bed + twin nightstands + wardrobe)
+  // G.13 Bedroom 1 (LEVEL -0.700; flush wall-anchored bed, nightstands & wardrobe)
   anchorToWall({
     id: 'g13_bed1',
     roomId: 'g13_bed1',
@@ -1256,8 +1289,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_SOUTH[2],
     side: 1,
     alongM: 1.62,
-    halfDepthM: 1.03,
-    clearanceM: 0.18,
+    halfDepthM: 0.96,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1270,8 +1303,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_SOUTH[2],
     side: 1,
     alongM: 0.56,
-    halfDepthM: 0.22,
-    clearanceM: 0.18,
+    halfDepthM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   anchorToWall({
@@ -1283,8 +1316,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_SOUTH[2],
     side: 1,
     alongM: 2.68,
-    halfDepthM: 0.22,
-    clearanceM: 0.18,
+    halfDepthM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   anchorToWall({
@@ -1295,14 +1328,14 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallEnd: [-6.25, 4.8],
     wallThicknessM: 0.132,
     side: -1,
-    alongM: 1.85,
-    halfDepthM: 0.32,
-    clearanceM: 0.18,
+    alongM: 2.02,
+    halfDepthM: 0.3,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
 
-  // G.13 Bedroom 2 (LEVEL -0.700; bed against P1 east party wall)
+  // G.13 Bedroom 2 (LEVEL -0.700; bed flush to P1 north-east, wardrobe flush to south wall east of door)
   anchorToWall({
     id: 'g13_bed2',
     roomId: 'g13_bed2',
@@ -1311,9 +1344,9 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallEnd: W_P1[1],
     wallThicknessM: W_P1[2],
     side: -1,
-    alongM: 1.65,
-    halfDepthM: 1.03,
-    clearanceM: 0.18,
+    alongM: 1.25,
+    halfDepthM: 0.96,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1325,9 +1358,9 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallEnd: W_P1[1],
     wallThicknessM: W_P1[2],
     side: -1,
-    alongM: 2.75,
-    halfDepthM: 0.22,
-    clearanceM: 0.18,
+    alongM: 2.24,
+    halfDepthM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   anchorToWall({
@@ -1338,11 +1371,11 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallEnd: [p1UpperX(0.55), 0.55],
     wallThicknessM: 0.132,
     side: 1,
-    alongM: 1.68,
-    halfDepthM: 0.32,
-    clearanceM: 0.18,
+    alongM: 1.92,
+    halfDepthM: 0.3,
+    clearanceM: 0.015,
     floorY: -0.7,
-    scale: [0.8, 1, 1],
+    scale: [0.84, 1, 1],
     collidable: true,
   }),
 
@@ -1356,8 +1389,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_SOUTH[2],
     side: 1,
     alongM: 4.96,
-    halfDepthM: 0.37,
-    clearanceM: 0.18,
+    halfDepthM: 0.32,
+    clearanceM: 0.015,
     floorY: 0.0,
     lengthM: 1.42,
     collidable: true,
@@ -1372,7 +1405,7 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     side: 1,
     alongM: 1.0,
     halfDepthM: 0.23,
-    clearanceM: 0.18,
+    clearanceM: 0.015,
     floorY: 0.0,
   }),
   anchorToWall({
@@ -1384,8 +1417,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: 1,
     alongM: 0.42,
-    halfDepthM: 0.34,
-    clearanceM: 0.18,
+    halfDepthM: 0.31,
+    clearanceM: 0.015,
     floorY: 0.0,
   }),
 
@@ -1400,8 +1433,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.137,
     side: 1,
     alongM: 1.05,
-    halfDepthM: 0.21,
-    clearanceM: 0.18,
+    halfDepthM: 0.22,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1429,8 +1462,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_P2[2],
     side: -1,
     alongM: 5.15,
-    halfDepthM: 0.44,
-    clearanceM: 0.18,
+    halfDepthM: 0.4,
+    clearanceM: 0.04,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1438,7 +1471,7 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     id: 'g12_dining',
     roomId: 'g12_living',
     kind: 'dining_set',
-    position: [3.35, -0.7, 1.48],
+    position: [3.2, -0.7, 1.48],
     rotY: 0,
     collidable: true,
   },
@@ -1451,11 +1484,16 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_SOUTH[2],
     side: 1,
     alongM: 13.48,
-    halfDepthM: 0.33,
-    clearanceM: 0.18,
+    halfDepthM: 0.325,
+    clearanceM: 0.015,
     floorY: -0.7,
-    lengthM: 1.55,
+    lengthM: 1.8,
     variant: 'sink_only',
+    sinkLocalX: -0.58,
+    openSlots: [
+      { lx: 0.02, width: 0.6, mode: 'undercounter' },
+      { lx: 0.6, width: 0.6, mode: 'undercounter' },
+    ],
     collidable: true,
   }),
   anchorToWall({
@@ -1467,15 +1505,16 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_P2[2],
     side: -1,
     alongM: 8.75,
-    halfDepthM: 0.33,
-    clearanceM: 0.18,
+    halfDepthM: 0.325,
+    clearanceM: 0.015,
     floorY: -0.7,
     lengthM: 1.2,
     variant: 'hob_only',
+    openSlots: [{ lx: 0, width: 0.6, mode: 'full' }],
     collidable: true,
   }),
 
-  // G.12 Bedroom West (LEVEL -0.700; bed against east wall, wardrobe against south ST wall)
+  // G.12 Bedroom West (LEVEL -0.700; flush wall-anchored bed, nightstand & wardrobe)
   anchorToWall({
     id: 'g12_bedw',
     roomId: 'g12_bedw',
@@ -1485,8 +1524,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: -1,
     alongM: 2.38,
-    halfDepthM: 1.03,
-    clearanceM: 0.18,
+    halfDepthM: 0.96,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1499,8 +1538,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: -1,
     alongM: 1.24,
-    halfDepthM: 0.22,
-    clearanceM: 0.18,
+    halfDepthM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   {
@@ -1520,14 +1559,14 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: 1,
     alongM: 0.78,
-    halfDepthM: 0.32,
-    clearanceM: 0.18,
+    halfDepthM: 0.3,
+    clearanceM: 0.015,
     floorY: -0.7,
     scale: [0.7, 1, 1],
     collidable: true,
   }),
 
-  // G.12 Bedroom 1 East (LEVEL -0.700; bed against north wall, wardrobe against west partition)
+  // G.12 Bedroom 1 East (LEVEL -0.700; bed flush to north wall, wardrobe flush to west partition)
   anchorToWall({
     id: 'g12_bed1',
     roomId: 'g12_bed1',
@@ -1537,8 +1576,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_NORTH[2],
     side: -1,
     alongM: 12.48,
-    halfDepthM: 1.03,
-    clearanceM: 0.18,
+    halfDepthM: 0.96,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1551,8 +1590,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_NORTH[2],
     side: -1,
     alongM: 13.52,
-    halfDepthM: 0.22,
-    clearanceM: 0.18,
+    halfDepthM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   anchorToWall({
@@ -1564,8 +1603,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: 1,
     alongM: 2.38,
-    halfDepthM: 0.32,
-    clearanceM: 0.18,
+    halfDepthM: 0.3,
+    clearanceM: 0.015,
     floorY: -0.7,
     scale: [0.75, 1, 1],
     collidable: true,
@@ -1581,8 +1620,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_SOUTH[2],
     side: 1,
     alongM: 9.75,
-    halfDepthM: 0.37,
-    clearanceM: 0.18,
+    halfDepthM: 0.32,
+    clearanceM: 0.015,
     floorY: 0.0,
     lengthM: 1.44,
     collidable: true,
@@ -1597,7 +1636,7 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     side: 1,
     alongM: 1.08,
     halfDepthM: 0.23,
-    clearanceM: 0.18,
+    clearanceM: 0.015,
     floorY: 0.0,
   }),
   anchorToWall({
@@ -1609,8 +1648,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.263,
     side: 1,
     alongM: 0.44,
-    halfDepthM: 0.34,
-    clearanceM: 0.18,
+    halfDepthM: 0.31,
+    clearanceM: 0.015,
     floorY: 0.0,
   }),
 
@@ -1625,8 +1664,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_P2[2],
     side: 1,
     alongM: 3.92,
-    halfDepthM: 0.21,
-    clearanceM: 0.18,
+    halfDepthM: 0.22,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1654,8 +1693,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_EAST_ANGLED[2],
     side: -1,
     alongM: 5.3,
-    halfDepthM: 0.44,
-    clearanceM: 0.18,
+    halfDepthM: 0.4,
+    clearanceM: 0.04,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1671,7 +1710,7 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     id: 'g11_dining',
     roomId: 'g11_living',
     kind: 'dining_set',
-    position: [5.75, -0.7, -0.45],
+    position: [5.85, -0.7, -0.35],
     rotY: 0,
     collidable: true,
   },
@@ -1684,11 +1723,16 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_EAST_SOUTH[2],
     side: -1,
     alongM: 1.05,
-    halfDepthM: 0.33,
-    clearanceM: 0.18,
+    halfDepthM: 0.325,
+    clearanceM: 0.015,
     floorY: -0.7,
     lengthM: 1.8,
     variant: 'sink_only',
+    sinkLocalX: -0.58,
+    openSlots: [
+      { lx: 0.02, width: 0.6, mode: 'undercounter' },
+      { lx: 0.6, width: 0.6, mode: 'undercounter' },
+    ],
     collidable: true,
   }),
   anchorToWall({
@@ -1700,15 +1744,16 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: 1,
     alongM: 0.85,
-    halfDepthM: 0.33,
-    clearanceM: 0.18,
+    halfDepthM: 0.325,
+    clearanceM: 0.015,
     floorY: -0.7,
     lengthM: 1.15,
     variant: 'hob_only',
+    openSlots: [{ lx: 0, width: 0.6, mode: 'full' }],
     collidable: true,
   }),
 
-  // G.11 East Bedroom (LEVEL -0.700; bed against north wall, nightstand on RIGHT/East, wardrobe against P2)
+  // G.11 East Bedroom (LEVEL -0.700; bed flush to north wall, nightstand on East, wardrobe flush to P2)
   anchorToWall({
     id: 'g11_bed',
     roomId: 'g11_bed',
@@ -1718,8 +1763,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_NORTH[2],
     side: -1,
     alongM: 17.0,
-    halfDepthM: 1.03,
-    clearanceM: 0.18,
+    halfDepthM: 0.96,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
@@ -1731,9 +1776,9 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallEnd: W_NORTH[1],
     wallThicknessM: W_NORTH[2],
     side: -1,
-    alongM: 18.12,
-    halfDepthM: 0.22,
-    clearanceM: 0.18,
+    alongM: 18.08,
+    halfDepthM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   anchorToWall({
@@ -1745,13 +1790,13 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: W_P2[2],
     side: 1,
     alongM: 1.65,
-    halfDepthM: 0.32,
-    clearanceM: 0.18,
+    halfDepthM: 0.3,
+    clearanceM: 0.015,
     floorY: -0.7,
     collidable: true,
   }),
 
-  // G.11 Bathroom (LEVEL -0.700; tub on South wall, WC + Vanity on North wall matching plan)
+  // G.11 Bathroom (LEVEL -0.700; tub flush on South wall, WC + Vanity flush on North wall)
   anchorToWall({
     id: 'g11_bath_tub',
     roomId: 'g11_bath',
@@ -1761,8 +1806,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: 1,
     alongM: 0.98,
-    halfDepthM: 0.37,
-    clearanceM: 0.18,
+    halfDepthM: 0.32,
+    clearanceM: 0.015,
     floorY: -0.7,
     lengthM: 1.44,
     collidable: true,
@@ -1776,8 +1821,8 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     wallThicknessM: 0.132,
     side: -1,
     alongM: 0.68,
-    halfDepthM: 0.34,
-    clearanceM: 0.18,
+    halfDepthM: 0.31,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
   anchorToWall({
@@ -1790,7 +1835,7 @@ export const LOWER_GF_FURNITURE: ReadonlyArray<LowerGfFurnitureDef> = [
     side: -1,
     alongM: 1.42,
     halfDepthM: 0.23,
-    clearanceM: 0.18,
+    clearanceM: 0.015,
     floorY: -0.7,
   }),
 ];

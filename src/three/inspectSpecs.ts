@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import {
+  MASTER_ASSET_CATALOG,
+  findFurnishingById,
+  type MasterAssetKey,
+  type MasterAssetSpec,
+} from '../data/furnishingManifest';
+import {
   LOWER_GF_FURNITURE,
   LOWER_GF_ROOMS,
   LOWER_GF_UNITS,
@@ -7,6 +13,56 @@ import {
   WALL_TYPE_SPECS,
 } from '../data/lowerGfPlan';
 import { findTwoBedRoomAt, pointInPolygonXZ } from '../data/twoBedPlan';
+
+const ASSET_CATEGORY_LABELS: Record<MasterAssetSpec['category'], string> = {
+  'living-dining': 'Living & Dining FF&E',
+  'kitchen-appliances': 'Kitchen & Appliances',
+  'bedrooms-storage': 'Bedroom & Storage FF&E',
+  bathrooms: 'Bathroom Sanitaryware',
+  mirrors: 'Mirrors & Glazing',
+  plants: 'Interior Planting',
+  'lighting-art-decor': 'Lighting, Art & Decor',
+  exterior: 'Towpath & Exterior Realm',
+};
+
+function resolveAssetSlotResult(
+  slotAncestor: THREE.Object3D,
+  roomContext: string,
+  pt: readonly [number, number, number]
+): InspectSpecResult | null {
+  const slotId =
+    (typeof slotAncestor.userData.slotId === 'string' && slotAncestor.userData.slotId) ||
+    slotAncestor.name.slice('AssetSlot_'.length);
+  const directKey = slotAncestor.userData.assetKey as MasterAssetKey | undefined;
+  let spec: MasterAssetSpec | undefined = directKey ? MASTER_ASSET_CATALOG[directKey] : undefined;
+  let slotRoomLabel =
+    typeof slotAncestor.userData.roomLabel === 'string' && slotAncestor.userData.roomLabel
+      ? slotAncestor.userData.roomLabel
+      : '';
+
+  if (slotId) {
+    const match = findFurnishingById(slotId);
+    if (match && 'assetKey' in match) {
+      if (!spec) spec = MASTER_ASSET_CATALOG[match.assetKey];
+      if (!slotRoomLabel) slotRoomLabel = match.roomLabel;
+    } else if (match && !spec) {
+      spec = match;
+    }
+  }
+
+  if (!spec) return null;
+
+  return {
+    title: spec.itemName,
+    category: ASSET_CATEGORY_LABELS[spec.category],
+    badge: spec.attribution,
+    roomContext: slotRoomLabel && roomContext.includes('Exterior') ? `${slotRoomLabel} · Barclay House` : roomContext,
+    dimensions: formatBoxSize(slotAncestor),
+    materialSpec: spec.materialNote,
+    acousticOrDatum: `${spec.unitBreakdown} · Grounded 1:1 metric scale`,
+    hitPoint: pt,
+  };
+}
 
 export interface InspectSpecResult {
   title: string;
@@ -150,6 +206,26 @@ export function inspectAtNdc(options: {
         }
       }
 
+      const assetSlotAncestor = findAncestorPrefix(obj, 'AssetSlot_');
+      if (assetSlotAncestor) {
+        const assetResult = resolveAssetSlotResult(assetSlotAncestor, roomContext, pt);
+        if (assetResult) return assetResult;
+      }
+
+      if (/^BedRug_/i.test(obj.name)) {
+        const rugSpec = MASTER_ASSET_CATALOG.bedroom_area_rug;
+        return {
+          title: rugSpec.itemName,
+          category: ASSET_CATEGORY_LABELS[rugSpec.category],
+          badge: rugSpec.attribution,
+          roomContext,
+          dimensions: formatBoxSize(obj),
+          materialSpec: rugSpec.materialNote,
+          acousticOrDatum: `${rugSpec.unitBreakdown} · Grounded 1:1 metric scale`,
+          hitPoint: pt,
+        };
+      }
+
       const furnAncestor = findAncestorPrefix(obj, 'Furn_');
       if (furnAncestor) {
         const fId = furnAncestor.name.slice('Furn_'.length);
@@ -266,6 +342,12 @@ export function inspectAtNdc(options: {
     const roomContext = room
       ? `Two Bed Apt 02/03 · ${room.name} (${room.areaSqm.toFixed(1)} m²)`
       : 'Two Bed Apartment · Typical Ground / Upper Floor';
+
+    const assetSlotAncestor = findAncestorPrefix(obj, 'AssetSlot_');
+    if (assetSlotAncestor) {
+      const assetResult = resolveAssetSlotResult(assetSlotAncestor, roomContext, pt);
+      if (assetResult) return assetResult;
+    }
 
     const meshMat = obj instanceof THREE.Mesh ? obj.material : undefined;
     const mat = !Array.isArray(meshMat) ? meshMat : undefined;

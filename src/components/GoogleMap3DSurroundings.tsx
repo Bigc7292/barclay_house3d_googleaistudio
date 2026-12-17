@@ -502,7 +502,7 @@ function BarclayMapController({
     };
 
     const step = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000));
+      const dt = Math.min(0.08, Math.max(0.004, (now - lastTime) / 1000));
       lastTime = now;
 
       const v = motionVectorRef.current;
@@ -512,7 +512,7 @@ function BarclayMapController({
       }
       if (v.dTilt !== 0) {
         const curT = el.tilt ?? 62;
-        el.tilt = Math.max(15, Math.min(84, curT + v.dTilt * dt));
+        el.tilt = Math.max(8, Math.min(86, curT + v.dTilt * dt));
       }
       if (v.zoomRate !== 0) {
         const curR = el.range ?? 122;
@@ -525,7 +525,7 @@ function BarclayMapController({
             : (el.center as unknown as google.maps.LatLngAltitudeLiteral)
           : MAP3D_CAMERA_PRESETS.street.center;
         const headingRad = ((el.heading ?? 10) * Math.PI) / 180;
-        const speedMps = Math.max(28, Math.min(440, (el.range ?? 122) * 0.78));
+        const speedMps = Math.max(32, Math.min(520, (el.range ?? 122) * 0.92));
         const northMeters =
           speedMps * dt * (v.panForward * Math.cos(headingRad) - v.panRight * Math.sin(headingRad));
         const eastMeters =

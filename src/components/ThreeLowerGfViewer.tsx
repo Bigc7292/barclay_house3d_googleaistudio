@@ -314,7 +314,10 @@ export function ThreeLowerGfViewer({
       isMobile,
       isSoftwareGl,
       maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+      clipPlane,
       onTextureLoad: () => requestRender(),
+      onAsyncAssetLoaded: () => requestRender(),
+      isDisposed: () => disposed,
     });
     scene.add(resources.root);
     resources.setWallTypeOverlay(showWallTypesRef.current);
@@ -345,7 +348,7 @@ export function ThreeLowerGfViewer({
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        swTimerId = window.setTimeout(cb, 16);
+        cb();
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -360,10 +363,10 @@ export function ThreeLowerGfViewer({
           swTimerId = window.setTimeout(poll, 4);
         } else {
           if (sync) gl.deleteSync(sync);
-          swTimerId = window.setTimeout(cb, 16);
+          cb();
         }
       };
-      swTimerId = window.setTimeout(poll, 4);
+      swTimerId = window.setTimeout(poll, 2);
     };
 
     const fw = new THREE.Vector3();
@@ -372,6 +375,7 @@ export function ThreeLowerGfViewer({
     const mapDir = new THREE.Vector3();
     let velX = 0;
     let velZ = 0;
+    let loopActive = false;
     let prevTime = performance.now();
     let lastReportedDatum: '0.000' | '-0.700' = '-0.700';
 
@@ -385,8 +389,10 @@ export function ThreeLowerGfViewer({
     };
 
     const tickFrame = (now: number): boolean => {
-      const dt = Math.min(0.1, Math.max(0.001, (now - prevTime) / 1000));
+      const rawDt = (now - prevTime) / 1000;
       prevTime = now;
+      const dt = loopActive ? Math.min(0.14, Math.max(0.004, rawDt)) : 0.016;
+      loopActive = true;
       let keepLooping = false;
 
       if (!flying) {
@@ -414,21 +420,21 @@ export function ThreeLowerGfViewer({
           const rawMag = Math.min(1, mv.length());
           let targetVx = 0;
           let targetVz = 0;
-          if (rawMag >= 0.04) {
-            const sprintMult = keys.ShiftLeft || keys.ShiftRight ? 1.48 : 1.0;
-            const easedMag = 0.32 + 0.68 * rawMag;
-            const speed = 2.45 * sprintMult * easedMag;
+          if (rawMag >= 0.03) {
+            const sprintMult = keys.ShiftLeft || keys.ShiftRight ? 1.5 : 1.0;
+            const easedMag = 0.48 + 0.52 * Math.pow(rawMag, 0.78);
+            const speed = 3.6 * sprintMult * easedMag;
             mv.normalize();
             targetVx = mv.x * speed;
             targetVz = mv.z * speed;
           }
 
-          const accelLambda = rawMag >= 0.04 ? 18 : 14;
+          const accelLambda = rawMag >= 0.03 ? 22 : 16;
           velX = THREE.MathUtils.damp(velX, targetVx, accelLambda, dt);
           velZ = THREE.MathUtils.damp(velZ, targetVz, accelLambda, dt);
 
           const speedSq = velX * velX + velZ * velZ;
-          if (speedSq > 0.0004) {
+          if (rawMag >= 0.03 || speedSq > 0.0004) {
             const stepX = velX * dt;
             const stepZ = velZ * dt;
             if (!blocked(stepX, 0)) {
@@ -520,18 +526,21 @@ export function ThreeLowerGfViewer({
       return keepLooping;
     };
 
-    const requestRender = () => {
+    const scheduleRenderFrame = (continuing: boolean) => {
       if (disposed || !sceneReady) return;
       if (renderBusy) {
         renderDirty = true;
         return;
       }
       renderBusy = true;
-      prevTime = performance.now();
+      if (!continuing && !loopActive) {
+        prevTime = performance.now();
+      }
       rafId = requestAnimationFrame((now) => {
         rafId = 0;
         if (disposed) {
           renderBusy = false;
+          loopActive = false;
           return;
         }
         let needMore = false;
@@ -539,6 +548,7 @@ export function ThreeLowerGfViewer({
           needMore = tickFrame(now);
         } catch (err) {
           renderBusy = false;
+          loopActive = false;
           if (!disposed) {
             setWebglError(
               `Lower Ground Floor 3D render error (${err instanceof Error ? err.message : 'unknown error'}).`
@@ -549,13 +559,20 @@ export function ThreeLowerGfViewer({
         const done = () => {
           renderBusy = false;
           if (needMore || renderDirty) {
+            const keepGoing = needMore;
             renderDirty = false;
-            requestRender();
+            scheduleRenderFrame(keepGoing);
+          } else {
+            loopActive = false;
           }
         };
         if (isSoftwareGl) afterDraw(done);
         else done();
       });
+    };
+
+    const requestRender = () => {
+      scheduleRenderFrame(false);
     };
 
     controls.addEventListener('change', requestRender);
@@ -840,13 +857,24 @@ export function ThreeLowerGfViewer({
       }
     };
 
-    // Hinged door toggle raycaster
+    // Hinged door toggle & visibility-aware horizontal collision helpers
+    const isObjectVisible = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) return false;
+        cur = cur.parent;
+      }
+      return true;
+    };
+
     const doorRay = new THREE.Raycaster();
     const toggleDoorAt = (ndcX: number, ndcY: number, maxDist: number) => {
       if (!resources.doors.length) return false;
       doorRay.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
       const targets = resources.collidableMeshes.concat(resources.doors.map((d) => d.hitMesh));
-      const hits = doorRay.intersectObjects(targets, false);
+      const hits = doorRay
+        .intersectObjects(targets, false)
+        .filter((h) => isObjectVisible(h.object));
       const first = hits[0];
       if (first && first.object.userData.doorIdx !== undefined && first.distance < maxDist) {
         const door = resources.doors[first.object.userData.doorIdx as number];
@@ -866,6 +894,12 @@ export function ThreeLowerGfViewer({
     const rayOrigin = new THREE.Vector3();
     const rayDir = new THREE.Vector3();
     const closedDoorCache: THREE.Object3D[] = [];
+    const hasVisibleHit = (hits: THREE.Intersection[]): boolean => {
+      for (let i = 0; i < hits.length; i++) {
+        if (isObjectVisible(hits[i].object)) return true;
+      }
+      return false;
+    };
     const blocked = (dx: number, dz: number): boolean => {
       const len = Math.hypot(dx, dz);
       if (len < 1e-5) return false;
@@ -879,10 +913,10 @@ export function ThreeLowerGfViewer({
         rayOrigin.set(camera.position.x, floorY + relH, camera.position.z);
         colRay.set(rayOrigin, rayDir);
         colRay.far = len + 0.2;
-        if (colRay.intersectObjects(resources.collidableMeshes, false).length > 0) return true;
+        if (hasVisibleHit(colRay.intersectObjects(resources.collidableMeshes, false))) return true;
         if (
           closedDoorCache.length > 0 &&
-          colRay.intersectObjects(closedDoorCache, false).length > 0
+          hasVisibleHit(colRay.intersectObjects(closedDoorCache, false))
         ) {
           return true;
         }
@@ -1265,26 +1299,28 @@ export function ThreeLowerGfViewer({
   useEffect(() => {
     const ring = joyRingRef.current;
     const knob = joyKnobRef.current;
-    if (!ring || !knob || !walkMode) {
+    if (!ring || !knob || !walkMode || !ready) {
       joyVectorRef.current = { x: 0, y: 0 };
       turnRateRef.current = 0;
       return;
     }
 
-    const radius = 40;
+    const activeRadius = 30;
+    const visualRadius = 34;
     let activeId: number | null = null;
 
     const updateStick = (e: PointerEvent) => {
       const rect = ring.getBoundingClientRect();
-      let dx = e.clientX - (rect.left + rect.width / 2);
-      let dy = e.clientY - (rect.top + rect.height / 2);
-      const len = Math.hypot(dx, dy);
-      if (len > radius) {
-        dx *= radius / len;
-        dy *= radius / len;
-      }
-      joyVectorRef.current = { x: dx / radius, y: dy / radius };
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      const rawDx = e.clientX - (rect.left + rect.width / 2);
+      const rawDy = e.clientY - (rect.top + rect.height / 2);
+      const len = Math.hypot(rawDx, rawDy);
+      const normScale = len > activeRadius ? activeRadius / len : 1;
+      const visScale = len > visualRadius ? visualRadius / len : 1;
+      joyVectorRef.current = {
+        x: (rawDx * normScale) / activeRadius,
+        y: (rawDy * normScale) / activeRadius,
+      };
+      knob.style.transform = `translate(${rawDx * visScale}px, ${rawDy * visScale}px)`;
       sceneApiRef.current?.pokeWalk();
     };
 
@@ -1303,6 +1339,9 @@ export function ThreeLowerGfViewer({
     const onUp = (e: PointerEvent) => {
       if (e.pointerId !== activeId) return;
       activeId = null;
+      if (ring.hasPointerCapture(e.pointerId)) {
+        ring.releasePointerCapture(e.pointerId);
+      }
       joyVectorRef.current = { x: 0, y: 0 };
       knob.style.transform = 'translate(0px, 0px)';
     };
@@ -1319,7 +1358,7 @@ export function ThreeLowerGfViewer({
       ring.removeEventListener('pointercancel', onUp);
       joyVectorRef.current = { x: 0, y: 0 };
     };
-  }, [walkMode]);
+  }, [walkMode, ready]);
 
   if (webglError) {
     return (
@@ -1490,7 +1529,7 @@ export function ThreeLowerGfViewer({
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   e.currentTarget.dataset.downAt = String(performance.now());
-                  turnRateRef.current = 2.15;
+                  turnRateRef.current = 2.4;
                   sceneApiRef.current?.pokeWalk();
                 }}
                 onPointerUp={(e) => {
@@ -1515,7 +1554,7 @@ export function ThreeLowerGfViewer({
                   e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   e.currentTarget.dataset.downAt = String(performance.now());
-                  turnRateRef.current = -2.15;
+                  turnRateRef.current = -2.4;
                   sceneApiRef.current?.pokeWalk();
                 }}
                 onPointerUp={(e) => {

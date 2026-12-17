@@ -30,11 +30,12 @@ export function resolveSolarAngleAndKey(
 export function attachClipPlaneToRoot(
   root: THREE.Object3D,
   clipPlane: THREE.Plane,
-  skipRegex = /backdrop|ExteriorStreetLamp|CanalWater|StreetLightPool|MeasureToolGroup/i
+  skipRegex = /backdrop|ExteriorStreetLamp|CanalWater|StreetLightPool|MeasureToolGroup|MirrorReflectorPane/i
 ) {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
+    if (mesh.userData?.isMirrorReflector) return;
     if (skipRegex.test(mesh.name)) return;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const m of mats) {
